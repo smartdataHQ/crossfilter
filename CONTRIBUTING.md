@@ -1,21 +1,30 @@
-## Contributing To Crossfilter
+# Contributing to crossfilter3
 
-If you want to contribute to Crossfilter, please submit a PR with your changes. The PR should contain tests (but not build artifacts).
+Pull requests and bug reports are welcome on the [smartdataHQ/crossfilter](https://github.com/smartdataHQ/crossfilter) repository.
 
-This is a community-maintained fork of [square/crossfilter](https://github.com/square/crossfilter) and you don't need to sign a contributor agreement.
+## Development setup
 
-### Getting Help
+```bash
+npm install
+npm run build   # Rollup -> crossfilter.js, crossfilter.cjs, crossfilter.min.js
+npm test        # Vitest suite + ESLint on src/
+```
 
-Full API documentation is kept [in the wiki][2]. If you have a question or need help using Crossfilter, please ask on Stackoverflow using the [crossfilter tag][3], or on the [crossfilter users group](https://groups.google.com/forum/#!forum/crossfilter). Feel free to file bug reports and other suggestions in the [github issue tracker][4].
+## Guidelines
 
-  [2]: https://github.com/crossfilter/crossfilter/wiki
-  [3]: http://stackoverflow.com/questions/tagged/crossfilter
-  [4]: https://github.com/crossfilter/crossfilter/issues
+- **ES5 syntax in `src/`:** Source files use ES module `import`/`export`, but stick to ES5 inside modules (`var`, `function`, no `let`/`const`, no arrow functions, no classes, no BigInt literals) — enforced by `eslint src/`.
+- **Minimal runtime dependencies:** Keep external runtime dependencies limited to `@ranfdev/deepobj`. Do not add build-time or external `.wasm` fetch requirements.
+- **JS/WASM parity:** Any change affecting filtering, reductions, brushing, streaming appends, or removals must maintain exact parity between pure JS (`wasm: false`) and the WASM-SIMD engine (`wasm: 'auto'` / `wasm: true`). Add or update tests in `test/` (including differential tests where appropriate).
+- **TypeScript & docs:** Update [index.d.ts](index.d.ts) and [README.md](README.md) whenever public options, return shapes, or runtime behavior change.
+- **PRs:** Include tests for new behavior or bug fixes; regenerate built bundles (`npm run build`) when releasing.
 
-### License
+## Issues & documentation
 
-Crossfilter is available under the [Apache License][5].
+- API reference and usage guides live in [README.md](README.md) and [index.d.ts](index.d.ts).
+- File bug reports and feature requests on the [GitHub issue tracker](https://github.com/smartdataHQ/crossfilter/issues).
 
-  [5]: https://github.com/crossfilter/crossfilter/blob/master/LICENSE
+## License
+
+`crossfilter3` is available under the [Apache-2.0 License](LICENSE). Based on [square/crossfilter](https://github.com/square/crossfilter) and [crossfilter2](https://github.com/crossfilter/crossfilter).
 
 

@@ -223,7 +223,7 @@ const result = await runtime.query({
 });
 ```
 
-> **Tip:** Send categorical columns as **Arrow Dictionary** vectors whenever your backend supports it — `crossfilter3` ingests Arrow Dictionary codes directly without JS string hashing, cutting 1M-row load time by ~3×.
+> **Tip:** Send categorical columns as **Arrow Dictionary** vectors whenever your backend supports it — `crossfilter3` ingests Arrow Dictionary codes directly without JS string hashing and merges dictionary batches zero-copy across `batchCoalesceRows` streaming flushes, cutting 1M-row load time by ~3×.
 
 ### 3. Synchronous Arrow table or classic crossfilter API
 
@@ -281,8 +281,8 @@ A single `runtime.query(...)` call can combine:
 - **`snapshot`** — `{ groups: { [groupId]: GroupQuery | false } }` to shape/paginate specific groups, or `false` to skip snapshots entirely.
 - **`groups`** — ad-hoc shaped group reads without recomputing KPIs.
 - **`rows`** / **`rowSets`** — single or multiple named paged row slices; pass `columnar: true` for zero-copy `{ columns, fields, length }` output (omitting `columnar` returns an array of row objects).
-- **`bounds`** — `{ fields: ['revenue', 'time'] }` returns `{ min, max }` across currently filtered rows.
-- **`rowCount: true`** — returns the exact filtered row count via SWAR popcount.
+- **`bounds`** — `{ fields: ['revenue', 'time'] }` returns `{ min, max }` across currently filtered rows (cached in `O(1)` when unfiltered, invalidated automatically on append/remove).
+- **`rowCount: true`** — returns the exact filtered row count via WASM 128-bit SIMD `i8x16.popcnt` (with branchless JS SWAR popcount fallback).
 
 ### Live data mutation
 
@@ -300,6 +300,65 @@ runtime.appendColumns(nextColumns);
 runtime.appendArrowTable(nextArrowTable);
 ```
 
+## WASM-SIMD runtime & tuning (`wasm: 'auto'`)
+
+`crossfilter3` ships an inline, zero-dependency **WebAssembly 128-bit SIMD engine** (`80` kernels compiled from in-memory bytes — no external `.wasm` files or network fetches). By default (`wasm: 'auto'`), it activates automatically wherever it is beneficial:
+
+- **Below `16,384` rows:** stays on pure JS with **zero** WASM compile time or linear-memory allocation.
+- **At `≥ 16,384` rows** *(when 128-bit SIMD is supported)*: lazily initializes a per-instance linear-memory arena, reserves proportional capacity upfront (capped at 128 MB) to eliminate mid-query `memory.grow()` stalls, and runs filter packing, bitset popcount/extraction, multi-group co-scans, and Falcon brush cubes directly inside WASM memory with zero per-query copying.
+- **Seamless streaming promotion & latching:** if a dataset starts small (`< 16,384` rows) and grows past `wasmThreshold` via `append()` / `appendColumns()` / streaming batches, existing filter bitsets, dictionary codes, numeric columns, and metric accumulators promote transparently into the WASM arena. Once active on an instance, WASM stays latched even if `removeFiltered()` later shrinks row count below threshold.
+- **Automatic fallback:** environments without 128-bit WASM SIMD stay on pure JS in `'auto'` mode (explicit `wasm: true` still runs scalar WASM if requested).
+
+### Controlling & inspecting the runtime
+
+```js
+import crossfilter from 'crossfilter3';
+
+// Default ('auto'): pure JS below 16,384 rows, WASM-SIMD at >= 16,384 rows
+const rt = crossfilter.createDashboardRuntime({ columns, dimensions, groups, kpis });
+
+// Inspect active engine state on any dashboard runtime or crossfilter instance
+rt.runtimeInfo();
+// {
+//   active: 'wasm',         // 'wasm' or 'js' right now for this instance
+//   wasmMode: 'auto',       // 'auto' | 'on' | 'off'
+//   wasmEnabled: true,      // false only when wasmMode === 'off'
+//   wasmThreshold: 16384,   // auto-activation row threshold
+//   simdSupported: true,    // 128-bit WASM SIMD probed at runtime
+//   wasmSupported: true,
+//   lastError: null
+// }
+
+// Per-instance overrides (isolated; never mutate sibling instances or global defaults)
+crossfilter.createDashboardRuntime({ columns, dimensions, groups, kpis, wasm: false });           // force pure JS
+crossfilter.createDashboardRuntime({ columns, dimensions, groups, kpis, wasm: true });            // force WASM even for tiny tables
+crossfilter.createDashboardRuntime({ columns, dimensions, groups, kpis, wasmThreshold: 8192 });   // custom auto threshold
+
+// Classic crossfilter instance or global defaults
+const cf = crossfilter.fromColumns(columns);
+cf.configureRuntime({ wasm: 'auto', wasmThreshold: 8192 });
+crossfilter.configureRuntime({ wasm: false }); // affects newly created instances only
+```
+
+> **Cleanup & CSP notes:** Always call `runtime.dispose()` when unmounting a dashboard so WASM arena handles are released and GC can reclaim the instance's `WebAssembly.Memory`. Because the module is compiled from inline bytes, strict Content-Security-Policy headers require `'wasm-unsafe-eval'` for WASM acceleration — in environments that disallow WASM entirely, pass `wasm: false` (or `crossfilter.configureRuntime({ wasm: false })`).
+
+### Pure JS (`wasm: false`) vs. WASM-SIMD (`wasm: 'auto'`) at 1M rows
+
+Measured sequentially on Node.js v22 with the built `crossfilter.cjs` bundle (100% identical numeric digests across every scenario):
+
+| 1M-row workload | Pure JS (`wasm: false`) | WASM-SIMD (`wasm: 'auto'`) | Speedup |
+| --- | ---: | ---: | ---: |
+| Single-dim click (10% active) + full snapshot | 2.61 ms | **1.04 ms** | **2.5×** |
+| High-selectivity 95% (`in` 19/20) + clear | 2.63 ms | **1.63 ms** | **1.6×** |
+| Low-selectivity 0.5% (2 dims) + clear | 3.70 ms | **1.63 ms** | **2.3×** |
+| `rowCount()` with 2-dim filter update | 1.81 ms | **0.24 ms** | **7.5×** |
+| Discrete brush 60f (cold + warm total) | 61.6 ms | **12.4 ms** | **5.0×** |
+| Continuous float brush w/ 5K SKUs (steady per frame) | 6.71 ms/f | **1.68 ms/f** | **4.0×** |
+| Split-chart brush 20f (dense `splitField` Falcon) | 40.8 ms | **24.0 ms** | **1.7×** |
+| Streaming 16 × 62.5K (16 progressive snapshots / total) | 61.0 / 166.9 ms | **27.5 / 140.3 ms** | **2.2× snaps** |
+
+*(Cold one-time build of 1M JS arrays is slightly faster in pure JS — `86 ms` vs `108 ms` — due to one-time linear memory allocation/mirroring, which is repaid by the first click or brush.)*
+
 ## Configuration & API reference
 
 ### `createDashboardRuntime(options)`
@@ -315,6 +374,10 @@ runtime.appendArrowTable(nextArrowTable);
 | `kpis` | `DashboardMetricSpec[]` | `[]` | Global aggregate metric specs (see below) |
 | `wasm` | `'auto' \| boolean` | `'auto'` | `'auto'` activates zero-copy WASM-SIMD at `≥ wasmThreshold` rows when 128-bit SIMD is supported; `true` forces WASM; `false` forces pure JS |
 | `wasmThreshold` | `number` | `16384` | Row threshold at which `wasm: 'auto'` activates WASM-SIMD (latched once active) |
+
+### `createDashboardWorker(options)`
+
+Single-shot (non-streaming) Apache Arrow IPC Web Worker accepting `dimensions`, `groups`, `kpis`, `wasm`, `wasmThreshold`, `crossfilterUrl`, `arrowRuntimeUrl`, `workerFactory`, and exactly one of `dataUrl` (with optional `dataFetchInit`) or `arrowBuffer`. Resolves to an `AsyncDashboardRuntime` once the Arrow payload is decoded and indexed.
 
 ### `createStreamingDashboardWorker(options)`
 
@@ -412,14 +475,15 @@ All methods below exist on both `DashboardRuntime` (synchronous return) and `Asy
 ```text
 Arrow IPC / TypedArray columns / JS records
     │
-    ▼  (optional Web Worker: fetch → Arrow RecordBatchReader → coalesced batch + lookup join)
+    ▼  (optional Web Worker: fetch → Arrow RecordBatchReader → zero-copy Dict merge + lookup join)
 Columnar Store (zero-copy Float64Array views + lazy Proxy row array)
     │
+    ├──► Runtime Policy (wasm: 'auto')    (pure JS < 16,384 rows; latched WASM-SIMD arena ≥ 16,384 rows)
     ├──► Lazy Filter-Only Dimensions      (0 work until first filter / group / bounds / sort)
-    ├──► 1-Bit Columnar Filter Bitsets    (N/8 B per active filter, no 32-dim cap, clz32 + SWAR popcount)
-    ├──► Falcon Prefix-Sum Brush Cache    (auto on 2nd consecutive range/exact brush, discrete & continuous)
+    ├──► 1-Bit Columnar Filter Bitsets    (N/8 B per active filter, no 32-dim cap, i8x16.swizzle / v128 popcnt)
+    ├──► Falcon Prefix-Sum Brush Cache    (auto on 2nd consecutive range/exact brush; flat & dense splitField)
     └──► AoS Multi-Group Co-Scheduler     (interleaved Float64Array, up to 5 groups + KPI in 1 pass,
-                                           CoW unfiltered cache + complement subtraction when >50% active)
+                                           incremental unfiltered streaming + complement subtraction >50% active)
     │
     ▼  (postMessage with Transferable TypedArrays in worker mode)
 UI / Charts (renders snapshots & columnar row slices only)
@@ -440,9 +504,10 @@ UI / Charts (renders snapshots & columnar row slices only)
 | --- | --- | ---: | --- |
 | Unused filter-only dimension | 0 bytes | **0 KB** | Deferred until first filter, group, bounds, or sort access |
 | Active filter bitset (1 bit/row) | `N / 8` bytes | **12.5 KB** | Allocated only while filtered; 0 KB when unfiltered; unlimited dims |
-| Dictionary `codes` (`Uint32Array`) | `4 × N` bytes | 400 KB | Grows 2× amortized on streaming appends |
+| Dictionary `codes` (`Uint32Array`) | `4 × N` bytes | 400 KB | Lives directly in WASM arena when active; grows 2× amortized on appends |
 | `codeCounts` + `codeToValue` | `~54 × U` bytes | ~54 KB *(1K distinct)* | Shared with `splitField` when field matches a dimension |
-| Numeric column (`Float64Array`) | 0 bytes extra | **0 KB** | Zero-copy view for single-batch TypedArray / Arrow float64 columns |
+| Numeric column (`Float64Array`) | 0 B (JS) / `8 × N` (WASM mirror) | **0 KB** / 800 KB | Zero-copy view in JS mode; mirrored once into WASM arena when active |
+| WASM-SIMD linear memory arena | 0 B (`< 16K`) / proportional (`≥ 16K`) | **~6 MB** | Zero allocation below `wasmThreshold`; reclaimed on `dispose()` |
 | Row objects (lazy Proxy array) | 0 bytes upfront | **~25 KB** *(50 visible)* | vs. ~50 MB for 100K materialized 20-field JS objects |
 
 ## Package entry points

@@ -1,15 +1,30 @@
-# Release creation instructions
+# Release checklist
 
-Currently this is a manual process.
-
- 0. Are there changes to the public API? Have they been documented in [the wiki](https://github.com/crossfilter/crossfilter/wiki/API-Reference)?
- 1. Increment package.json version
- 2. `npm run-script test`
- 3. `npm run-script clean`
- 4. `npm run-script build`
- 5. `git commit -am "*.*.* Release Prep"`
- 6. `git tag -am "*.*.* Release" *.*.*`
- 7. `git push`
- 8. `git push origin *.*.*`
- 9. `npm publish`
- 10. Update release notes on Github
+1. Update public API docs ([README.md](README.md), [index.d.ts](index.d.ts), and [CLAUDE.md](CLAUDE.md) if architecture changed).
+2. Bump the version in all three places:
+   - `package.json` (`"version"`)
+   - `src/version.js` (`export const version = "..."`)
+   - `test/package-entry.test.js` (ESM & CJS version assertions)
+3. Rebuild all bundles:
+   ```bash
+   npm run clean && npm run build
+   ```
+4. Verify tests, linter, and package contents:
+   ```bash
+   npm test
+   npm pack --dry-run
+   ```
+   *(Run `npm run build` before `npm test` so `test/package-entry.test.js` verifies the newly built `crossfilter.cjs`.)*
+5. Commit and push to `origin/master`:
+   ```bash
+   git commit -am "vX.Y.Z: <summary>"
+   git push origin master
+   ```
+6. Publish to npm (authenticate via `npm login` if your session has expired):
+   ```bash
+   npm publish
+   ```
+7. Optionally tag the release and create GitHub release notes:
+   ```bash
+   git tag -am "vX.Y.Z" vX.Y.Z && git push origin vX.Y.Z
+   ```
