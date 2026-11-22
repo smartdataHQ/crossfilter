@@ -30,18 +30,24 @@ import {
   compileMetricPlan,
   ensureMetricBuffers,
   finalizeMetricSlot,
+  freeMetricBuffers,
   getExactCountOffset,
   reduceGroupedAll,
   reduceGroupedIndexed,
+  reduceGroupedRange,
   reduceMultiGroupsAll,
   reduceMultiGroupsIndexed,
+  reduceMultiGroupsRange,
   reduceScalarAll,
   reduceScalarIndexed,
+  reduceScalarRange,
   reduceSplitDenseAll,
   reduceSplitDenseIndexed,
+  reduceSplitDenseRange,
   slotHasAnyActivity,
   writeMetricSlotToState,
-  zeroMetricBuffers
+  zeroMetricBuffers,
+  zeroMetricBuffersRange
 } from './columnar-reduce.js';
 import { createDashboardRuntime as createDashboardRuntimeHelper } from './dashboard.js';
 import { createDashboardWorker as createDashboardWorkerHelper } from './dashboard-worker.js';
@@ -49,6 +55,8 @@ import { createStreamingDashboardWorker as createStreamingDashboardWorkerHelper 
 
 // constants
 var REMOVED_INDEX = -1;
+var _numHashF64 = new Float64Array(1);
+var _numHashU32 = new Uint32Array(_numHashF64.buffer);
 var EMPTY_ARRAY = [];
 var utf8FatalDecoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8', { fatal: true }) : null;
 var utf8Decoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
@@ -109,8 +117,32 @@ function crossfilter() {
     onChange: onChange,
     isElementFiltered: isElementFiltered,
     takeColumns: takeColumns,
-    configureRuntime: runtimeController.configureRuntime,
-    runtimeInfo: runtimeController.runtimeInfo,
+    configureRuntime: function(options) {
+      invalidateBrushState();
+      return runtimeController.configureRuntime(options, n);
+    },
+    _disposeWasm: function() {
+      invalidateBrushState();
+      var wasmD = getExistingWasmEngine();
+      if (wasmD) {
+        if (activeRowsHandle) { wasmD.freeHandle(activeRowsHandle); activeRowsHandle = null; }
+        if (excludedRowsHandle) { wasmD.freeHandle(excludedRowsHandle); excludedRowsHandle = null; }
+        if (dimActiveRowsHandle) { wasmD.freeHandle(dimActiveRowsHandle); dimActiveRowsHandle = null; }
+        for (var nf in numericColumns) {
+          var ne = numericColumns[nf];
+          if (ne._wasmHandle) { wasmD.freeHandle(ne._wasmHandle); ne._wasmHandle = null; }
+          if (ne._wasmMirror) { wasmD.freeHandle(ne._wasmMirror); ne._wasmMirror = null; }
+        }
+        for (var sf in splitColumns) {
+          var se = splitColumns[sf];
+          if (se._wasmHandle) { wasmD.freeHandle(se._wasmHandle); se._wasmHandle = null; }
+          if (se._wasmMirror) { wasmD.freeHandle(se._wasmMirror); se._wasmMirror = null; }
+        }
+      }
+    },
+    runtimeInfo: function() {
+      return runtimeController.runtimeInfo(n);
+    },
     _filteredCount: filteredCount,
     _filteredIndexesSlice: filteredIndexesSlice,
     _flushGroups: flushGroups,
@@ -118,9 +150,17 @@ function crossfilter() {
     _withTransientFilters: withTransientFilters
   };
 
+  function getActiveWasmEngine() {
+    return runtimeController.getSimdEngine(n);
+  }
+
+  function getExistingWasmEngine() {
+    return runtimeController.getExistingSimdEngine();
+  }
+
   var data = [], // the records
       n = 0, // the number of records; data.length
-      filterStore = createFilterBitsetStore(), // per-dimension 1-bit filter bitsets
+      filterStore = createFilterBitsetStore(getActiveWasmEngine, getExistingWasmEngine), // per-dimension 1-bit filter bitsets
       filterListeners = [], // when the filters change
       dataListeners = [], // when data is added
       removeDataListeners = [], // when data is removed
@@ -135,9 +175,12 @@ function crossfilter() {
       activeCountDirty = true,
       activeCountCached = 0,
       activeRowsBuf = new Uint32Array(0),
+      activeRowsHandle = null,
       activeRowsLength = 0,
       excludedRowsBuf = new Uint32Array(0),
+      excludedRowsHandle = null,
       dimActiveRowsBuf = new Uint32Array(0),
+      dimActiveRowsHandle = null,
       deltaAddedBuf = new Uint32Array(0),
       deltaRemovedBuf = new Uint32Array(0),
       deltaWorkBuf = new Uint32Array(0),
@@ -156,13 +199,20 @@ function crossfilter() {
       brushFalcon = null,
       brushBuildFailed = false;
 
+  function clearBrushFalcon() {
+    if (brushFalcon && typeof brushFalcon.dispose === 'function') {
+      brushFalcon.dispose();
+    }
+    brushFalcon = null;
+  }
+
   function invalidateBrushState() {
     brushDimSlot = null;
     brushSameDimCount = 0;
     brushActive = false;
     brushQueryKind = null;
     brushDimSource = null;
-    brushFalcon = null;
+    clearBrushFalcon();
     brushBuildFailed = false;
   }
 
@@ -414,13 +464,70 @@ function crossfilter() {
     return expectedStart === n;
   }
 
+  function ensureActiveRowsCap(needed) {
+    var wasm = getActiveWasmEngine();
+    if (wasm) {
+      if (activeRowsHandle && activeRowsHandle.alive && activeRowsHandle.length >= needed) {
+        return activeRowsHandle;
+      }
+      var nextCap = activeRowsBuf.length || 64;
+      while (nextCap < needed) nextCap <<= 1;
+      var h = wasm.reallocU32(activeRowsHandle, nextCap, 0, function(v) { activeRowsBuf = v; });
+      if (h) {
+        activeRowsHandle = h;
+        activeRowsBuf = h.view;
+        return h;
+      }
+    }
+    activeRowsBuf = ensureUint32Capacity(activeRowsBuf, needed);
+    return null;
+  }
+
+  function ensureExcludedRowsCap(needed) {
+    var wasm = getActiveWasmEngine();
+    if (wasm) {
+      if (excludedRowsHandle && excludedRowsHandle.alive && excludedRowsHandle.length >= needed) {
+        return excludedRowsHandle;
+      }
+      var nextCap = excludedRowsBuf.length || 64;
+      while (nextCap < needed) nextCap <<= 1;
+      var h = wasm.reallocU32(excludedRowsHandle, nextCap, 0, function(v) { excludedRowsBuf = v; });
+      if (h) {
+        excludedRowsHandle = h;
+        excludedRowsBuf = h.view;
+        return h;
+      }
+    }
+    excludedRowsBuf = ensureUint32Capacity(excludedRowsBuf, needed);
+    return null;
+  }
+
+  function ensureDimActiveRowsCap(needed) {
+    var wasm = getActiveWasmEngine();
+    if (wasm) {
+      if (dimActiveRowsHandle && dimActiveRowsHandle.alive && dimActiveRowsHandle.length >= needed) {
+        return dimActiveRowsHandle;
+      }
+      var nextCap = dimActiveRowsBuf.length || 64;
+      while (nextCap < needed) nextCap <<= 1;
+      var h = wasm.reallocU32(dimActiveRowsHandle, nextCap, 0, function(v) { dimActiveRowsBuf = v; });
+      if (h) {
+        dimActiveRowsHandle = h;
+        dimActiveRowsBuf = h.view;
+        return h;
+      }
+    }
+    dimActiveRowsBuf = ensureUint32Capacity(dimActiveRowsBuf, needed);
+    return null;
+  }
+
   function getActiveRows() {
     if (!filterStore.hasAnyActive()) {
       return null;
     }
     if (activeRowsDirty) {
-      activeRowsBuf = ensureUint32Capacity(activeRowsBuf, n);
-      var count = filterStore.extractActive(activeRowsBuf, null);
+      var h = ensureActiveRowsCap(n);
+      var count = filterStore.extractActive(activeRowsBuf, null, h);
       if (count < 0) {
         activeRowsLength = n;
         activeCountCached = n;
@@ -433,16 +540,16 @@ function crossfilter() {
       activeCountDirty = false;
       activeRowsDirty = false;
     }
-    return { indices: activeRowsBuf, length: activeRowsLength };
+    return { handle: activeRowsHandle, indices: activeRowsBuf, length: activeRowsLength };
   }
 
   function getExcludedRows(ignoreSlot) {
     if (!filterStore.hasAnyActive()) {
-      return { indices: excludedRowsBuf, length: 0 };
+      return { handle: excludedRowsHandle, indices: excludedRowsBuf, length: 0 };
     }
-    excludedRowsBuf = ensureUint32Capacity(excludedRowsBuf, n);
-    var count = filterStore.extractExcluded(excludedRowsBuf, ignoreSlot || null);
-    return { indices: excludedRowsBuf, length: count };
+    var h = ensureExcludedRowsCap(n);
+    var count = filterStore.extractExcluded(excludedRowsBuf, ignoreSlot || null, h);
+    return { handle: h, indices: excludedRowsBuf, length: count };
   }
 
   function filteredCount() {
@@ -497,12 +604,12 @@ function crossfilter() {
   }
 
   function collectZeroExceptRows(dimSlot) {
-    dimActiveRowsBuf = ensureUint32Capacity(dimActiveRowsBuf, n);
-    var count = filterStore.extractActive(dimActiveRowsBuf, dimSlot);
+    var h = ensureDimActiveRowsCap(n);
+    var count = filterStore.extractActive(dimActiveRowsBuf, dimSlot, h);
     if (count < 0) {
       return null;
     }
-    return { indices: dimActiveRowsBuf, length: count };
+    return { handle: h, indices: dimActiveRowsBuf, length: count };
   }
 
   function flushGroups(rawGroups, kpiGroup) {
@@ -527,7 +634,7 @@ function crossfilter() {
       var falconKpi = (kpiInfo && !kpiInfo.unfiltered) ? kpiInfo : null;
       if (!brushFalcon && !brushBuildFailed && (falconTargets.length > 0 || falconKpi)) {
         var baseRows = filterStore.hasOtherActive(brushDimSlot) ? collectZeroExceptRows(brushDimSlot) : null;
-        brushFalcon = createFalconBrushCache(brushDimSource(), baseRows, n, falconTargets, falconKpi, getNumericColumn);
+        brushFalcon = createFalconBrushCache(brushDimSource(), baseRows, n, falconTargets, falconKpi, getNumericColumn, getActiveWasmEngine());
         if (!brushFalcon) {
           brushBuildFailed = true;
           brushActive = false;
@@ -543,7 +650,8 @@ function crossfilter() {
           var anyRemaining = false;
           for (var rci = 0; rci < gLen; ++rci) {
             var rg = rawGroups[rci];
-            if (rg && typeof rg._coScanInfo === 'function' && rg._coScanInfo()) {
+            var rinfo = (rg && typeof rg._coScanInfo === 'function') ? rg._coScanInfo() : null;
+            if (rinfo && !rinfo.isSplitDense) {
               anyRemaining = true;
               break;
             }
@@ -554,6 +662,7 @@ function crossfilter() {
     }
 
     var unfilteredByKey = Object.create(null);
+    var unfilteredStartByKey = Object.create(null);
     var unfilteredKeys = [];
     var filteredByKey = Object.create(null);
     var filteredKeys = [];
@@ -563,17 +672,19 @@ function crossfilter() {
       var g = rawGroups[i];
       if (!g || typeof g._coScanInfo !== 'function') continue;
       info = g._coScanInfo();
-      if (!info) continue;
+      if (!info || info.isSplitDense) continue;
       if (info.unfiltered) {
         if (info.tryRestoreUnfiltered()) {
           info.commit(false);
           continue;
         }
-        key = info.coScanKey;
+        var incStart = info.incrementalStart > 0 ? info.incrementalStart : 0;
+        key = info.coScanKey + '|' + incStart;
         list = unfilteredByKey[key];
         if (!list) {
           list = [];
           unfilteredByKey[key] = list;
+          unfilteredStartByKey[key] = incStart;
           unfilteredKeys.push(key);
         }
         list.push(info);
@@ -589,23 +700,40 @@ function crossfilter() {
       }
     }
 
+    var wasm = getActiveWasmEngine();
+
     for (i = 0; i < unfilteredKeys.length; ++i) {
       var uKey = unfilteredKeys[i];
+      var uStart = unfilteredStartByKey[uKey];
       list = unfilteredByKey[uKey];
       var matchKpiUnf = null;
-      if (kpiInfo && !kpiUsed && kpiInfo.unfiltered && kpiInfo.coScanKey === uKey) {
+      if (kpiInfo && !kpiUsed && kpiInfo.unfiltered) {
         if (kpiInfo.tryRestoreUnfiltered()) {
           kpiInfo.commit(false);
           kpiUsed = true;
         } else {
-          kpiInfo.prepareZero();
-          matchKpiUnf = kpiInfo;
-          kpiUsed = true;
+          var kpiStart = kpiInfo.incrementalStart > 0 ? kpiInfo.incrementalStart : 0;
+          if (kpiInfo.coScanKey + '|' + kpiStart === uKey) {
+            if (uStart > 0) {
+              kpiInfo.prepareIncremental();
+            } else {
+              kpiInfo.prepareZero();
+            }
+            matchKpiUnf = kpiInfo;
+            kpiUsed = true;
+          }
         }
       }
       if (list.length >= 2 || matchKpiUnf) {
-        for (var ui = 0; ui < list.length; ++ui) list[ui].prepareZero();
-        reduceMultiGroupsAll(list, matchKpiUnf ? matchKpiUnf.buffers : null, list[0].plan, getNumericColumn, n);
+        for (var ui = 0; ui < list.length; ++ui) {
+          if (uStart > 0) list[ui].prepareIncremental();
+          else list[ui].prepareZero();
+        }
+        if (uStart > 0) {
+          reduceMultiGroupsRange(list, matchKpiUnf ? matchKpiUnf.buffers : null, list[0].plan, getNumericColumn, uStart, n, wasm);
+        } else {
+          reduceMultiGroupsAll(list, matchKpiUnf ? matchKpiUnf.buffers : null, list[0].plan, getNumericColumn, n, wasm);
+        }
         for (var uc = 0; uc < list.length; ++uc) list[uc].commit(true);
         if (matchKpiUnf) matchKpiUnf.commit(true);
       }
@@ -673,9 +801,10 @@ function crossfilter() {
             if (compList.length >= 2 || matchKpiComp) {
               if (!excludedRows) excludedRows = getExcludedRows(null);
               for (var ci = 0; ci < compList.length; ++ci) compList[ci].tryRestoreUnfiltered(true);
-              reduceMultiGroupsIndexed(compList, matchKpiComp ? matchKpiComp.buffers : null, plan, getNumericColumn, excludedRows.indices, excludedRows.length, -1);
+              reduceMultiGroupsIndexed(compList, matchKpiComp ? matchKpiComp.buffers : null, plan, getNumericColumn, excludedRows.handle ? excludedRows.handle.view : excludedRows.indices, excludedRows.length, -1, wasm, excludedRows.handle);
+              var liveExclIndices = excludedRows.handle ? excludedRows.handle.view : excludedRows.indices;
               for (var cc = 0; cc < compList.length; ++cc) {
-                compList[cc].cleanupComplement(excludedRows.indices, excludedRows.length);
+                compList[cc].cleanupComplement(liveExclIndices, excludedRows.length);
                 compList[cc].commit(false);
               }
               if (matchKpiComp) matchKpiComp.commit(false);
@@ -694,7 +823,7 @@ function crossfilter() {
             if (!activeRows) activeRows = getActiveRows();
             if (activeRows) {
               for (var di = 0; di < directList.length; ++di) directList[di].prepareZero();
-              reduceMultiGroupsIndexed(directList, matchKpiDir ? matchKpiDir.buffers : null, plan, getNumericColumn, activeRows.indices, activeRows.length, 1);
+              reduceMultiGroupsIndexed(directList, matchKpiDir ? matchKpiDir.buffers : null, plan, getNumericColumn, activeRows.handle ? activeRows.handle.view : activeRows.indices, activeRows.length, 1, wasm, activeRows.handle);
               for (var dc = 0; dc < directList.length; ++dc) directList[dc].commit(false);
               if (matchKpiDir) matchKpiDir.commit(false);
             }
@@ -736,39 +865,81 @@ function crossfilter() {
         if (directF64 && directF64.length >= n) {
           var nonFiniteFound = false;
           var extremeFound = false;
+          var fMin = directF64[0];
+          var fMax = fMin;
           for (var fi = 0; fi < n; ++fi) {
             var fv = directF64[fi];
             if (fv - fv !== 0) {
               nonFiniteFound = true;
               break;
             }
+            if (fv < fMin) fMin = fv;
+            else if (fv > fMax) fMax = fv;
             if (fv > 1e12 || fv < -1e12) extremeFound = true;
           }
           if (!nonFiniteFound) {
-            entry = { values: directF64, hasNaN: false, hasExtreme: extremeFound, length: n, shared: true };
+            entry = { values: directF64, hasNaN: false, hasExtreme: extremeFound, hasBounds: true, minVal: fMin, maxVal: fMax, length: n, shared: true };
             numericColumns[field] = entry;
             return entry;
           }
         }
       }
       var initCap = n < 64 ? 64 : n;
-      entry = { values: new Float64Array(initCap), hasNaN: false, hasExtreme: false, length: 0, shared: false };
+      var wasmNum = getActiveWasmEngine();
+      entry = { _wasmHandle: null, values: null, hasNaN: false, hasExtreme: false, hasBounds: false, minVal: Infinity, maxVal: -Infinity, length: 0, shared: false };
+      if (wasmNum) {
+        var initNumH = wasmNum.allocF64(initCap, function(v) { entry.values = v; });
+        if (initNumH) {
+          entry._wasmHandle = initNumH;
+          entry.values = initNumH.view;
+        }
+      }
+      if (!entry.values) {
+        entry.values = new Float64Array(initCap);
+      }
       numericColumns[field] = entry;
     }
     if (entry.length >= n) {
       return entry;
     }
 
+    entry.hasBounds = false;
     var values = entry.values;
     if (entry.shared || values.length < n) {
       var nextCap = values.length || 64;
       while (nextCap < n) nextCap <<= 1;
-      var nextValues = new Float64Array(nextCap);
-      if (entry.length > 0) {
-        nextValues.set(values.subarray(0, entry.length));
+      var wasmGrow = getActiveWasmEngine();
+      var grownDone = false;
+      if (wasmGrow) {
+        var onNumRef = function(v) { entry.values = v; };
+        var nextNumH;
+        if (entry._wasmHandle && entry._wasmHandle.alive) {
+          nextNumH = wasmGrow.reallocF64(entry._wasmHandle, nextCap, entry.length, onNumRef);
+        } else {
+          if (entry._wasmMirror) {
+            wasmGrow.freeHandle(entry._wasmMirror);
+            entry._wasmMirror = null;
+          }
+          nextNumH = wasmGrow.allocF64(nextCap, onNumRef);
+          if (nextNumH && entry.length > 0) {
+            nextNumH.view.set(values.subarray(0, entry.length));
+          }
+        }
+        if (nextNumH) {
+          entry._wasmHandle = nextNumH;
+          values = entry.values = nextNumH.view;
+          entry.shared = false;
+          grownDone = true;
+        }
       }
-      values = entry.values = nextValues;
-      entry.shared = false;
+      if (!grownDone) {
+        var nextValues = new Float64Array(nextCap);
+        if (entry.length > 0) {
+          nextValues.set(values.subarray(0, entry.length));
+        }
+        values = entry.values = nextValues;
+        entry.shared = false;
+      }
     }
 
     var cursor = entry.length;
@@ -997,14 +1168,26 @@ function crossfilter() {
     var entry = splitColumns[field];
     if (!entry) {
       var initCap = n < 64 ? 64 : n;
+      var wasmSplit = getActiveWasmEngine();
       entry = {
-        codes: new Uint32Array(initCap),
+        _wasmHandle: null,
+        codes: null,
         codeToKey: [],
         dimCodeToSplit: null,
         dimState: null,
         length: 0,
         valueToCode: new Map()
       };
+      if (wasmSplit) {
+        var spH = wasmSplit.allocU32(initCap, function(v) { entry.codes = v; });
+        if (spH) {
+          entry._wasmHandle = spH;
+          entry.codes = spH.view;
+        }
+      }
+      if (!entry.codes) {
+        entry.codes = new Uint32Array(initCap);
+      }
       splitColumns[field] = entry;
     }
     if (entry.length >= n) {
@@ -1015,11 +1198,32 @@ function crossfilter() {
     if (codes.length < n) {
       var nextCap = codes.length || 64;
       while (nextCap < n) nextCap <<= 1;
-      var nextCodes = new Uint32Array(nextCap);
-      if (entry.length > 0) {
-        nextCodes.set(codes.subarray(0, entry.length));
+      var wasmSpGrow = getActiveWasmEngine();
+      var spGrown = false;
+      if (wasmSpGrow) {
+        var onSpRef = function(v) { entry.codes = v; };
+        var nextSpH;
+        if (entry._wasmHandle && entry._wasmHandle.alive) {
+          nextSpH = wasmSpGrow.reallocU32(entry._wasmHandle, nextCap, entry.length, onSpRef);
+        } else {
+          nextSpH = wasmSpGrow.allocU32(nextCap, onSpRef);
+          if (nextSpH && entry.length > 0) {
+            nextSpH.view.set(codes.subarray(0, entry.length));
+          }
+        }
+        if (nextSpH) {
+          entry._wasmHandle = nextSpH;
+          codes = entry.codes = nextSpH.view;
+          spGrown = true;
+        }
       }
-      codes = entry.codes = nextCodes;
+      if (!spGrown) {
+        var nextCodes = new Uint32Array(nextCap);
+        if (entry.length > 0) {
+          nextCodes.set(codes.subarray(0, entry.length));
+        }
+        codes = entry.codes = nextCodes;
+      }
     }
 
     var cursor = entry.length;
@@ -1684,6 +1888,18 @@ function crossfilter() {
       columnarBatches = [];
     }
 
+    var wasmCleanup = getExistingWasmEngine();
+    if (wasmCleanup) {
+      var rk;
+      for (rk in numericColumns) {
+        if (numericColumns[rk]._wasmHandle) wasmCleanup.freeHandle(numericColumns[rk]._wasmHandle);
+        if (numericColumns[rk]._wasmMirror) wasmCleanup.freeHandle(numericColumns[rk]._wasmMirror);
+      }
+      for (rk in splitColumns) {
+        if (splitColumns[rk]._wasmHandle) wasmCleanup.freeHandle(splitColumns[rk]._wasmHandle);
+        if (splitColumns[rk]._wasmMirror) wasmCleanup.freeHandle(splitColumns[rk]._wasmMirror);
+      }
+    }
     numericColumns = Object.create(null);
     splitColumns = Object.create(null);
     activeRowsDirty = true;
@@ -1749,7 +1965,6 @@ function crossfilter() {
         index, // maps sorted value index -> record index (in data)
         newValues, // temporary array storing newly-added values
         newIndex, // temporary array storing newly-added index
-        lastAppendedCodes, // temporary: appended codes from lazy preAdd
         iterablesIndexCount,
         iterablesIndexFilterStatus,
         iterablesEmptyRows = [],
@@ -1870,15 +2085,226 @@ function crossfilter() {
     // When in doubt, materialize. The materialized path is always correct.
     // ==========================================================================
 
+    function tryEncodeNumericTypedArrayFast(source, length, codes, codeToValue, valueToCode) {
+      var min = source[0], max = min, i, v;
+      for (i = 0; i < length; ++i) {
+        v = source[i];
+        if (v - v !== 0) return null; // NaN or +/-Infinity -> use general Map path
+        if (v < min) min = v;
+        else if (v > max) max = v;
+      }
+
+      var range = max - min;
+      var step = 0;
+      if (range === 0) {
+        step = 1;
+      } else if (range <= 65536 && Math.floor(range) === range) {
+        step = 1;
+      } else if (range <= 65536 * 86400000 && Math.round(range / 86400000) * 86400000 === range) {
+        step = 86400000;
+      } else if (range <= 65536 * 3600000 && Math.round(range / 3600000) * 3600000 === range) {
+        step = 3600000;
+      } else if (range <= 65536 * 60000 && Math.round(range / 60000) * 60000 === range) {
+        step = 60000;
+      }
+
+      var c, codeCounts;
+      if (step > 0) {
+        var span = Math.round(range / step);
+        if (span >= 0 && span <= 65536) {
+          var invStep = 1 / step;
+          var lut = new Uint32Array(span + 1);
+          var countCap = span + 2;
+          if (countCap < 64) countCap = 64;
+          codeCounts = new Uint32Array(countCap);
+          var aligned = true;
+          var nextCode = 1;
+          for (i = 0; i < length; ++i) {
+            v = source[i];
+            var diff = v - min;
+            var idx = step === 1 ? (diff | 0) : Math.round(diff * invStep);
+            if (idx < 0 || idx > span || min + idx * step !== v) {
+              aligned = false;
+              break;
+            }
+            c = lut[idx];
+            if (c === 0) {
+              c = nextCode++;
+              lut[idx] = c;
+              var normV = v === 0 ? 0 : v;
+              codeToValue.push(normV);
+              valueToCode.set(normV, c);
+            }
+            codes[i] = c;
+            ++codeCounts[c];
+          }
+          if (aligned) {
+            return codeCounts;
+          }
+          codeToValue.length = 1;
+          valueToCode.clear();
+        }
+      }
+
+      // General finite numeric open-addressing hash table (handles up to 32,768 unique floats without Map boxing)
+      var cap = 1024;
+      var mask = cap - 1;
+      var limit = cap >>> 1;
+      var hKeys = new Float64Array(cap);
+      hKeys.fill(NaN);
+      var hVals = new Uint32Array(cap);
+      codeCounts = new Uint32Array(64);
+      var next = 1;
+
+      for (i = 0; i < length; ++i) {
+        v = source[i];
+        if (v === 0) v = 0; // normalize -0 to +0 to match Map SameValueZero
+        _numHashF64[0] = v;
+        var h = (Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 0) & mask;
+        var found = 0;
+        while (true) {
+          var hk = hKeys[h];
+          if (hk === v) {
+            found = hVals[h];
+            break;
+          }
+          if (hk !== hk) {
+            if (next > limit) {
+              if (cap >= 65536) {
+                codeToValue.length = 1;
+                valueToCode.clear();
+                return null; // > 32,768 unique floats -> fall back to JS Map
+              }
+              var newCap = cap << 1;
+              var newMask = newCap - 1;
+              var newKeys = new Float64Array(newCap);
+              newKeys.fill(NaN);
+              var newVals = new Uint32Array(newCap);
+              for (var r = 0; r < cap; ++r) {
+                var rk = hKeys[r];
+                if (rk === rk) {
+                  _numHashF64[0] = rk;
+                  var rh = (Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 0) & newMask;
+                  while (newKeys[rh] === newKeys[rh]) rh = (rh + 1) & newMask;
+                  newKeys[rh] = rk;
+                  newVals[rh] = hVals[r];
+                }
+              }
+              cap = newCap;
+              mask = newMask;
+              limit = cap >>> 1;
+              hKeys = newKeys;
+              hVals = newVals;
+              _numHashF64[0] = v;
+              h = (Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 0) & mask;
+              while (hKeys[h] === hKeys[h]) h = (h + 1) & mask;
+            }
+            found = next++;
+            hKeys[h] = v;
+            hVals[h] = found;
+            codeToValue.push(v);
+            valueToCode.set(v, found);
+            if (found >= codeCounts.length) {
+              var nextCCap = codeCounts.length << 1;
+              while (nextCCap <= found) nextCCap <<= 1;
+              var nextC = new Uint32Array(nextCCap);
+              nextC.set(codeCounts);
+              codeCounts = nextC;
+            }
+            break;
+          }
+          h = (h + 1) & mask;
+        }
+        codes[i] = found;
+        ++codeCounts[found];
+      }
+      return codeCounts;
+    }
+
+    function allocLazyCodes(capacity) {
+      var wasm = getActiveWasmEngine();
+      if (wasm) {
+        var h = wasm.allocU32(capacity, null);
+        if (h) return { codes: h.view, handle: h };
+      }
+      return { codes: new Uint32Array(capacity), handle: null };
+    }
+
+    function bindLazyCodesHandle(state, handle) {
+      state._wasmHandle = handle;
+      if (handle) {
+        handle.onRefresh = function(v) { state.codes = v; };
+      }
+      return state;
+    }
+
+    function freeLazyCodesHandles(state) {
+      if (!state) return;
+      var wasm = getExistingWasmEngine();
+      if (wasm) {
+        if (state._wasmHandle) wasm.freeHandle(state._wasmHandle);
+        if (state._wasmMirror) wasm.freeHandle(state._wasmMirror);
+      }
+      state._wasmHandle = null;
+      state._wasmMirror = null;
+    }
+
+    function growLazyCodes(state, existingLength, newLength) {
+      var codes = state.codes;
+      if (newLength <= codes.length) return codes;
+      var nextCapacity = codes.length || 64;
+      while (nextCapacity < newLength) nextCapacity <<= 1;
+      var wasm = getActiveWasmEngine();
+      if (wasm) {
+        var onRef = function(v) { state.codes = v; };
+        var nextH;
+        if (state._wasmHandle && state._wasmHandle.alive) {
+          nextH = wasm.reallocU32(state._wasmHandle, nextCapacity, existingLength, onRef);
+        } else {
+          if (state._wasmMirror) {
+            wasm.freeHandle(state._wasmMirror);
+            state._wasmMirror = null;
+          }
+          nextH = wasm.allocU32(nextCapacity, onRef);
+          if (nextH && existingLength > 0) {
+            nextH.view.set(codes.subarray(0, existingLength));
+          }
+        }
+        if (nextH) {
+          state._wasmHandle = nextH;
+          state.codes = nextH.view;
+          return nextH.view;
+        }
+      }
+      var nextCodes = new Uint32Array(nextCapacity);
+      nextCodes.set(codes.subarray(0, existingLength));
+      state.codes = nextCodes;
+      return nextCodes;
+    }
+
+    function freeRawNumericHandles(state) {
+      if (!state) return;
+      var wasm = getExistingWasmEngine();
+      if (wasm) {
+        if (state._wasmHandle) wasm.freeHandle(state._wasmHandle);
+        if (state._wasmMirror) wasm.freeHandle(state._wasmMirror);
+      }
+      state._wasmHandle = null;
+      state._wasmMirror = null;
+    }
+
+    function getRawNumericValues() {
+      return rawNumericState.numCol ? rawNumericState.numCol.values : rawNumericState.values;
+    }
+
     function createLazyEncodedStateFromSource(source, accessor, offset, length) {
       if (!accessorPath || iterable) {
         return null;
       }
-      // Warm WASM runtime if enabled so runtimeInfo().active stays consistent.
-      runtimeController.canUseWasmScan();
 
       var codesCapacity = length < 64 ? 64 : length,
-          codes = new Uint32Array(codesCapacity),
+          alloc = allocLazyCodes(codesCapacity),
+          codes = alloc.codes,
           valueToCode = new Map(),
           codeToValue = [undefined],
           codeCounts = new Uint32Array(64),
@@ -1889,6 +2315,39 @@ function crossfilter() {
           valueToEncode,
           code;
 
+      function failAlloc() {
+        if (alloc.handle) {
+          var w = getExistingWasmEngine();
+          if (w) w.freeHandle(alloc.handle);
+        }
+        return null;
+      }
+
+      if (source && offset === 0 && length >= 256 && ArrayBuffer.isView(source) && (isFloatTypedArray(source) || isGuaranteedFiniteTypedArray(source))) {
+        var fastNumCounts = tryEncodeNumericTypedArrayFast(source, length, codes, codeToValue, valueToCode);
+        if (fastNumCounts) {
+          var fastMarksCap = codeToValue.length < 64 ? 64 : codeToValue.length;
+          return bindLazyCodesHandle({
+            codeCounts: fastNumCounts,
+            codeRank: null,
+            codeRankVersion: -1,
+            codesLength: length,
+            codeToValue: codeToValue,
+            codes: codes,
+            dictVersion: 1,
+            hasActiveFilterMask: false,
+            hasUnorderable: false,
+            isPureNumeric: true,
+            isPureString: false,
+            lastSelectedCount: -1,
+            selectionMarkVersion: 1,
+            selectionMarks: new Uint32Array(fastMarksCap),
+            valueToCode: valueToCode,
+            version: 1
+          }, alloc.handle);
+        }
+      }
+
       if (source) {
         if (offset === 0) {
           for (i = 0; i < length; ++i) {
@@ -1896,7 +2355,7 @@ function crossfilter() {
             code = valueToCode.get(valueToEncode);
             if (code === undefined) {
               if (!isLazyEncodedValue(valueToEncode)) {
-                return null;
+                return failAlloc();
               }
               code = codeToValue.length;
               valueToCode.set(valueToEncode, code);
@@ -1930,7 +2389,7 @@ function crossfilter() {
             code = valueToCode.get(valueToEncode);
             if (code === undefined) {
               if (!isLazyEncodedValue(valueToEncode)) {
-                return null;
+                return failAlloc();
               }
               code = codeToValue.length;
               valueToCode.set(valueToEncode, code);
@@ -1965,7 +2424,7 @@ function crossfilter() {
           code = valueToCode.get(valueToEncode);
           if (code === undefined) {
             if (!isLazyEncodedValue(valueToEncode)) {
-              return null;
+              return failAlloc();
             }
             code = codeToValue.length;
             valueToCode.set(valueToEncode, code);
@@ -1996,13 +2455,14 @@ function crossfilter() {
       }
 
       var marksCap = codeToValue.length < 64 ? 64 : codeToValue.length;
-      return {
+      return bindLazyCodesHandle({
         codeCounts: codeCounts,
         codeRank: null,
         codeRankVersion: -1,
         codesLength: length,
         codeToValue: codeToValue,
         codes: codes,
+        dictVersion: 1,
         hasActiveFilterMask: false,
         hasUnorderable: hasUnorderable,
         isPureNumeric: isPureNumeric,
@@ -2012,17 +2472,17 @@ function crossfilter() {
         selectionMarks: new Uint32Array(marksCap),
         valueToCode: valueToCode,
         version: 1
-      };
+      }, alloc.handle);
     }
 
     function createLazyEncodedStateFromArrowDict(chunks, startOffset, length) {
       if (!accessorPath || iterable) {
         return null;
       }
-      runtimeController.canUseWasmScan();
 
       var codesCapacity = length < 64 ? 64 : length,
-          codes = new Uint32Array(codesCapacity),
+          alloc = allocLazyCodes(codesCapacity),
+          codes = alloc.codes,
           valueToCode = new Map(),
           codeToValue = [undefined],
           codeCounts = new Uint32Array(64),
@@ -2038,6 +2498,14 @@ function crossfilter() {
           dIdx,
           code,
           val;
+
+      function failDictAlloc() {
+        if (alloc.handle) {
+          var w = getExistingWasmEngine();
+          if (w) w.freeHandle(alloc.handle);
+        }
+        return null;
+      }
 
       for (c = 0; c < chunks.length && outIdx < length; ++c) {
         var chunk = chunks[c];
@@ -2060,11 +2528,11 @@ function crossfilter() {
             dIdx = indices[j];
             code = dictToCode[dIdx];
             if (!(code >= 0)) {
-              if (dIdx < 0 || dIdx >= dictLen) return null;
+              if (dIdx < 0 || dIdx >= dictLen) return failDictAlloc();
               val = dict.get(dIdx);
               code = valueToCode.get(val);
               if (code === undefined) {
-                if (!isLazyEncodedValue(val)) return null;
+                if (!isLazyEncodedValue(val)) return failDictAlloc();
                 code = codeToValue.length;
                 valueToCode.set(val, code);
                 codeToValue.push(val);
@@ -2123,11 +2591,11 @@ function crossfilter() {
               dIdx = indices[j];
               code = dictToCode[dIdx];
               if (!(code >= 0)) {
-                if (dIdx < 0 || dIdx >= dictLen) return null;
+                if (dIdx < 0 || dIdx >= dictLen) return failDictAlloc();
                 val = dict.get(dIdx);
                 code = valueToCode.get(val);
                 if (code === undefined) {
-                  if (!isLazyEncodedValue(val)) return null;
+                  if (!isLazyEncodedValue(val)) return failDictAlloc();
                   code = codeToValue.length;
                   valueToCode.set(val, code);
                   codeToValue.push(val);
@@ -2162,17 +2630,18 @@ function crossfilter() {
       }
 
       if (outIdx !== length) {
-        return null;
+        return failDictAlloc();
       }
 
       var marksCap = codeToValue.length < 64 ? 64 : codeToValue.length;
-      return {
+      return bindLazyCodesHandle({
         codeCounts: codeCounts,
         codeRank: null,
         codeRankVersion: -1,
         codesLength: length,
         codeToValue: codeToValue,
         codes: codes,
+        dictVersion: 1,
         hasActiveFilterMask: false,
         hasUnorderable: hasUnorderable,
         isPureNumeric: isPureNumeric,
@@ -2182,7 +2651,7 @@ function crossfilter() {
         selectionMarks: new Uint32Array(marksCap),
         valueToCode: valueToCode,
         version: 1
-      };
+      }, alloc.handle);
     }
 
     function ensureLazySelectionMarksSize(size) {
@@ -2197,12 +2666,6 @@ function crossfilter() {
       lazyEncodedState.selectionMarks = nextMarks;
     }
 
-    function getLazyCodes() {
-      return lazyEncodedState.codes.length === lazyEncodedState.codesLength
-        ? lazyEncodedState.codes
-        : lazyEncodedState.codes.subarray(0, lazyEncodedState.codesLength);
-    }
-
     function growLazyCodeCounts(codeCounts, minLength) {
       var nextCap = codeCounts.length || 64;
       while (nextCap < minLength) nextCap <<= 1;
@@ -2214,7 +2677,7 @@ function crossfilter() {
 
     function appendLazyEncodedValuesFromSource(source, accessor, offset, length) {
       if (!lazyEncodedState) {
-        return null;
+        return false;
       }
 
       var existingLength = lazyEncodedState.codesLength,
@@ -2223,21 +2686,16 @@ function crossfilter() {
           codeCounts = lazyEncodedState.codeCounts,
           valueToCode = lazyEncodedState.valueToCode,
           codeToValue = lazyEncodedState.codeToValue,
-          appendedCodes = new Uint32Array(length),
           hasUnorderable = lazyEncodedState.hasUnorderable,
           isPureNumeric = lazyEncodedState.isPureNumeric,
           isPureString = lazyEncodedState.isPureString,
+          dictChanged = false,
           i,
           valueToEncode,
           code;
 
       if (newLength > codes.length) {
-        var nextCapacity = codes.length || 64;
-        while (nextCapacity < newLength) nextCapacity <<= 1;
-        var nextCodes = new Uint32Array(nextCapacity);
-        nextCodes.set(codes.subarray(0, existingLength));
-        codes = nextCodes;
-        lazyEncodedState.codes = codes;
+        codes = growLazyCodes(lazyEncodedState, existingLength, newLength);
       }
 
       if (source) {
@@ -2247,7 +2705,7 @@ function crossfilter() {
             code = valueToCode.get(valueToEncode);
             if (code === undefined) {
               if (!isLazyEncodedValue(valueToEncode)) {
-                return null;
+                return false;
               }
               code = codeToValue.length;
               valueToCode.set(valueToEncode, code);
@@ -2266,9 +2724,10 @@ function crossfilter() {
               }
               if (code >= codeCounts.length) {
                 codeCounts = growLazyCodeCounts(codeCounts, code + 1);
+                lazyEncodedState.codeCounts = codeCounts;
               }
             }
-            appendedCodes[i] = code;
+            if (codeCounts[code] === 0) dictChanged = true;
             codes[existingLength + i] = code;
             ++codeCounts[code];
           }
@@ -2278,7 +2737,7 @@ function crossfilter() {
             code = valueToCode.get(valueToEncode);
             if (code === undefined) {
               if (!isLazyEncodedValue(valueToEncode)) {
-                return null;
+                return false;
               }
               code = codeToValue.length;
               valueToCode.set(valueToEncode, code);
@@ -2297,9 +2756,10 @@ function crossfilter() {
               }
               if (code >= codeCounts.length) {
                 codeCounts = growLazyCodeCounts(codeCounts, code + 1);
+                lazyEncodedState.codeCounts = codeCounts;
               }
             }
-            appendedCodes[i] = code;
+            if (codeCounts[code] === 0) dictChanged = true;
             codes[existingLength + i] = code;
             ++codeCounts[code];
           }
@@ -2310,7 +2770,7 @@ function crossfilter() {
           code = valueToCode.get(valueToEncode);
           if (code === undefined) {
             if (!isLazyEncodedValue(valueToEncode)) {
-              return null;
+              return false;
             }
             code = codeToValue.length;
             valueToCode.set(valueToEncode, code);
@@ -2329,9 +2789,10 @@ function crossfilter() {
             }
             if (code >= codeCounts.length) {
               codeCounts = growLazyCodeCounts(codeCounts, code + 1);
+              lazyEncodedState.codeCounts = codeCounts;
             }
           }
-          appendedCodes[i] = code;
+          if (codeCounts[code] === 0) dictChanged = true;
           codes[existingLength + i] = code;
           ++codeCounts[code];
         }
@@ -2342,14 +2803,17 @@ function crossfilter() {
       lazyEncodedState.isPureString = isPureString;
       lazyEncodedState.codesLength = newLength;
       lazyEncodedState.version += 1;
-      lazyEncodedState.codeRank = null;
+      if (dictChanged) {
+        lazyEncodedState.dictVersion += 1;
+        lazyEncodedState.codeRank = null;
+      }
       ensureLazySelectionMarksSize(codeToValue.length);
-      return appendedCodes;
+      return true;
     }
 
     function appendLazyEncodedValuesFromArrowDict(chunks, startOffset, length) {
       if (!lazyEncodedState) {
-        return null;
+        return false;
       }
 
       var existingLength = lazyEncodedState.codesLength,
@@ -2358,10 +2822,10 @@ function crossfilter() {
           codeCounts = lazyEncodedState.codeCounts,
           valueToCode = lazyEncodedState.valueToCode,
           codeToValue = lazyEncodedState.codeToValue,
-          appendedCodes = new Uint32Array(length),
           hasUnorderable = lazyEncodedState.hasUnorderable,
           isPureNumeric = lazyEncodedState.isPureNumeric,
           isPureString = lazyEncodedState.isPureString,
+          dictChanged = false,
           localEnd = startOffset + length,
           chunkStart = 0,
           outIdx = 0,
@@ -2373,12 +2837,7 @@ function crossfilter() {
           val;
 
       if (newLength > codes.length) {
-        var nextCapacity = codes.length || 64;
-        while (nextCapacity < newLength) nextCapacity <<= 1;
-        var nextCodes = new Uint32Array(nextCapacity);
-        nextCodes.set(codes.subarray(0, existingLength));
-        codes = nextCodes;
-        lazyEncodedState.codes = codes;
+        codes = growLazyCodes(lazyEncodedState, existingLength, newLength);
       }
 
       for (c = 0; c < chunks.length && outIdx < length; ++c) {
@@ -2402,11 +2861,11 @@ function crossfilter() {
             dIdx = indices[j];
             code = dictToCode[dIdx];
             if (!(code >= 0)) {
-              if (dIdx < 0 || dIdx >= dictLen) return null;
+              if (dIdx < 0 || dIdx >= dictLen) return false;
               val = dict.get(dIdx);
               code = valueToCode.get(val);
               if (code === undefined) {
-                if (!isLazyEncodedValue(val)) return null;
+                if (!isLazyEncodedValue(val)) return false;
                 code = codeToValue.length;
                 valueToCode.set(val, code);
                 codeToValue.push(val);
@@ -2424,11 +2883,12 @@ function crossfilter() {
                 }
                 if (code >= codeCounts.length) {
                   codeCounts = growLazyCodeCounts(codeCounts, code + 1);
+                  lazyEncodedState.codeCounts = codeCounts;
                 }
               }
               dictToCode[dIdx] = code;
             }
-            appendedCodes[outIdx] = code;
+            if (codeCounts[code] === 0) dictChanged = true;
             codes[existingLength + outIdx] = code;
             ++outIdx;
             ++codeCounts[code];
@@ -2449,11 +2909,12 @@ function crossfilter() {
                   isPureString = false;
                   if (code >= codeCounts.length) {
                     codeCounts = growLazyCodeCounts(codeCounts, code + 1);
+                    lazyEncodedState.codeCounts = codeCounts;
                   }
                 }
                 nullCode = code;
               }
-              appendedCodes[outIdx] = nullCode;
+              if (codeCounts[nullCode] === 0) dictChanged = true;
               codes[existingLength + outIdx] = nullCode;
               ++outIdx;
               ++codeCounts[nullCode];
@@ -2461,11 +2922,11 @@ function crossfilter() {
               dIdx = indices[j];
               code = dictToCode[dIdx];
               if (!(code >= 0)) {
-                if (dIdx < 0 || dIdx >= dictLen) return null;
+                if (dIdx < 0 || dIdx >= dictLen) return false;
                 val = dict.get(dIdx);
                 code = valueToCode.get(val);
                 if (code === undefined) {
-                  if (!isLazyEncodedValue(val)) return null;
+                  if (!isLazyEncodedValue(val)) return false;
                   code = codeToValue.length;
                   valueToCode.set(val, code);
                   codeToValue.push(val);
@@ -2483,11 +2944,12 @@ function crossfilter() {
                   }
                   if (code >= codeCounts.length) {
                     codeCounts = growLazyCodeCounts(codeCounts, code + 1);
+                    lazyEncodedState.codeCounts = codeCounts;
                   }
                 }
                 dictToCode[dIdx] = code;
               }
-              appendedCodes[outIdx] = code;
+              if (codeCounts[code] === 0) dictChanged = true;
               codes[existingLength + outIdx] = code;
               ++outIdx;
               ++codeCounts[code];
@@ -2498,7 +2960,7 @@ function crossfilter() {
       }
 
       if (outIdx !== length) {
-        return null;
+        return false;
       }
 
       lazyEncodedState.hasUnorderable = hasUnorderable;
@@ -2506,9 +2968,12 @@ function crossfilter() {
       lazyEncodedState.isPureString = isPureString;
       lazyEncodedState.codesLength = newLength;
       lazyEncodedState.version += 1;
-      lazyEncodedState.codeRank = null;
+      if (dictChanged) {
+        lazyEncodedState.dictVersion += 1;
+        lazyEncodedState.codeRank = null;
+      }
       ensureLazySelectionMarksSize(codeToValue.length);
-      return appendedCodes;
+      return true;
     }
 
     function buildCodeCounts(codes, length, size) {
@@ -2664,7 +3129,7 @@ function crossfilter() {
       var argB = markVersion;
 
       if (!needDeltas) {
-        filterStore.writePredicateNoDelta(dimSlot, writeMode, codes, argA, argB);
+        filterStore.writePredicateNoDelta(dimSlot, writeMode, codes, argA, argB, lazyEncodedState);
         notifyFilterListeners(dimSlot, EMPTY_ARRAY, EMPTY_ARRAY, useForceReset);
         return dimension;
       }
@@ -2826,7 +3291,8 @@ function crossfilter() {
       }
 
       var nextCodesCapacity = nextLength < 64 ? 64 : nextLength;
-      nextCodes = new Uint32Array(nextCodesCapacity);
+      var compactAlloc = allocLazyCodes(nextCodesCapacity);
+      nextCodes = compactAlloc.codes;
 
       var existingCodes = lazyEncodedState.codes;
       for (i = 0, rowIndex = 0; i < reIndex.length; ++i) {
@@ -2866,7 +3332,9 @@ function crossfilter() {
         }
       }
 
+      freeLazyCodesHandles(lazyEncodedState);
       lazyEncodedState.codes = nextCodes;
+      bindLazyCodesHandle(lazyEncodedState, compactAlloc.handle);
       lazyEncodedState.codesLength = nextLength;
       lazyEncodedState.codeCounts = codeCounts;
       lazyEncodedState.hasActiveFilterMask = hasActiveMask;
@@ -2875,13 +3343,14 @@ function crossfilter() {
       lazyEncodedState.isPureString = isPureString;
       lazyEncodedState.lastSelectedCount = -1;
       lazyEncodedState.version += 1;
+      lazyEncodedState.dictVersion += 1;
       lazyEncodedState.codeRank = null;
       lo0 = 0;
       hi0 = 0;
     }
 
     function getLazyCodeRank() {
-      if (lazyEncodedState.codeRank && lazyEncodedState.codeRankVersion === lazyEncodedState.version) {
+      if (lazyEncodedState.codeRank && lazyEncodedState.codeRankVersion === lazyEncodedState.dictVersion) {
         return lazyEncodedState.codeRank;
       }
       var codeToValue = lazyEncodedState.codeToValue,
@@ -2920,7 +3389,7 @@ function crossfilter() {
         rankArr[activeCodes[i]] = currentRank;
       }
       lazyEncodedState.codeRank = rankArr;
-      lazyEncodedState.codeRankVersion = lazyEncodedState.version;
+      lazyEncodedState.codeRankVersion = lazyEncodedState.dictVersion;
       return rankArr;
     }
 
@@ -2933,10 +3402,17 @@ function crossfilter() {
         invalidateBrushState();
       }
       var len = existingLength === undefined ? n : existingLength;
-      var rawValues = rawNumericState.values;
-      var hadMask = rawNumericState.hasActiveFilterMask;
+      var oldRawState = rawNumericState;
+      var hadMask = oldRawState.hasActiveFilterMask;
+      var rawValues = getRawNumericValues();
       rawNumericState = null;
+      // Copy values to JS if rawValues lives in WASM memory before allocLazyCodes can grow memory!
+      var wasmChk = getExistingWasmEngine();
+      if (wasmChk && wasmChk.isInArena(rawValues)) {
+        rawValues = rawValues.slice(0, len);
+      }
       lazyEncodedState = createLazyEncodedStateFromSource(rawValues, null, 0, len);
+      freeRawNumericHandles(oldRawState);
       if (lazyEncodedState) {
         lazyEncodedState.hasActiveFilterMask = hadMask;
         if (filterValuePresent && filterMode === 'bounds' && Array.isArray(filterValue)) {
@@ -2995,7 +3471,7 @@ function crossfilter() {
         return applyRawNumericClearFilter();
       }
       var hadMask = rawNumericState.hasActiveFilterMask,
-          vals = rawNumericState.values,
+          vals = getRawNumericValues(),
           otherMode = (transientFilterDepth === 0 && batchedFilterDepth === 0 && filterListeners.length > 0)
             ? inspectOtherFilterListeners(dimSlot)
             : 0,
@@ -3006,7 +3482,7 @@ function crossfilter() {
           maskedCount;
 
       if (!needDeltas) {
-        matchedCount = filterStore.writePredicateNoDelta(dimSlot, writeMode, vals, argA, argB);
+        matchedCount = filterStore.writePredicateNoDelta(dimSlot, writeMode, vals, argA, argB, rawNumericState.numCol || rawNumericState);
         maskedCount = n - matchedCount;
         if (maskedCount === 0) {
           filterStore.deactivate(dimSlot);
@@ -3068,7 +3544,7 @@ function crossfilter() {
       if (!filterValuePresent || filterMode === 'all' || !length) {
         return;
       }
-      var vals = rawNumericState.values,
+      var vals = getRawNumericValues(),
           endRow = startRow + length,
           maskedAny = false,
           i,
@@ -3117,7 +3593,7 @@ function crossfilter() {
         return;
       }
 
-      var lazyCodes = getLazyCodes(),
+      var lazyCodes = lazyEncodedState.codes.subarray(0, lazyEncodedState.codesLength),
           materializedValues = new Array(lazyCodes.length),
           bounds,
           i,
@@ -3150,6 +3626,7 @@ function crossfilter() {
         }
       }
 
+      freeLazyCodesHandles(lazyEncodedState);
       lazyEncodedState = null;
     }
 
@@ -3394,7 +3871,6 @@ function crossfilter() {
 
     if (isStringField && !iterable && (columnarBatches.length > 0 || n === 0)) {
       deferredInit = true;
-      runtimeController.canUseWasmScan();
     } else {
       preAdd(data, 0, n);
       postAdd(data, 0, n);
@@ -3440,16 +3916,18 @@ function crossfilter() {
           if (n1 > 0 && isPureNumericColumnSource(accessorPath)) {
             var initNumCol = getNumericColumn(accessorPath);
             if (!initNumCol.hasNaN) {
-              runtimeController.canUseWasmScan();
               rawNumericState = {
+                boundsVersion: initNumCol.hasBounds ? 1 : -1,
+                cachedMax: initNumCol.hasBounds ? initNumCol.maxVal : -Infinity,
+                cachedMin: initNumCol.hasBounds ? initNumCol.minVal : Infinity,
                 field: accessorPath,
                 hasActiveFilterMask: false,
                 lastMaskedCount: -1,
+                numCol: initNumCol,
                 values: initNumCol.values,
                 version: 1
               };
               applyRawNumericFilterToRange(0, n1);
-              lastAppendedCodes = null;
               lo0 = 0;
               hi0 = 0;
               return;
@@ -3464,7 +3942,6 @@ function crossfilter() {
             : createLazyEncodedStateFromSource(ensureSourceValues(), null, 0, n1);
           if (lazyEncodedState) {
             applyLazyFilterToRange(0, n1);
-            lastAppendedCodes = getLazyCodes();
             lo0 = 0;
             hi0 = 0;
             return;
@@ -3473,10 +3950,11 @@ function crossfilter() {
           if (isPureNumericColumnSource(accessorPath)) {
             var nextNumCol = getNumericColumn(accessorPath);
             if (!nextNumCol.hasNaN) {
+              freeRawNumericHandles(rawNumericState);
+              rawNumericState.numCol = nextNumCol;
               rawNumericState.values = nextNumCol.values;
               rawNumericState.version += 1;
               applyRawNumericFilterToRange(n0, n1);
-              lastAppendedCodes = null;
               lo0 = 0;
               hi0 = 0;
               return;
@@ -3484,16 +3962,15 @@ function crossfilter() {
           }
           upgradeRawNumericToLazy(n0);
           if (lazyEncodedState) {
-            var upgradedAppendedCodes = columnAccessorSegment
+            var upgradedAppendedOk = columnAccessorSegment
               ? (columnAccessorSegment.arrowDictChunks
                 ? appendLazyEncodedValuesFromArrowDict(columnAccessorSegment.arrowDictChunks, columnAccessorSegment.offset, n1)
                 : (columnAccessorSegment.arrowUtf8Chunks
                   ? appendLazyEncodedValuesFromSource(extractArrowUtf8Range(columnAccessorSegment.arrowUtf8Chunks, columnAccessorSegment.offset, n1), null, 0, n1)
                   : appendLazyEncodedValuesFromSource(columnAccessorSegment.column, columnAccessorSegment.accessor, columnAccessorSegment.offset, n1)))
               : appendLazyEncodedValuesFromSource(ensureSourceValues(), null, 0, n1);
-            if (upgradedAppendedCodes) {
+            if (upgradedAppendedOk) {
               applyLazyFilterToRange(n0, n1);
-              lastAppendedCodes = upgradedAppendedCodes;
               lo0 = 0;
               hi0 = 0;
               return;
@@ -3520,12 +3997,17 @@ function crossfilter() {
               var promotedNumCol = getNumericColumn(accessorPath);
               if (!promotedNumCol.hasNaN) {
                 rawNumericState = {
+                  boundsVersion: promotedNumCol.hasBounds ? 1 : -1,
+                  cachedMax: promotedNumCol.hasBounds ? promotedNumCol.maxVal : -Infinity,
+                  cachedMin: promotedNumCol.hasBounds ? promotedNumCol.minVal : Infinity,
                   field: accessorPath,
                   hasActiveFilterMask: false,
                   lastMaskedCount: -1,
+                  numCol: promotedNumCol,
                   values: promotedNumCol.values,
                   version: 1
                 };
+                freeLazyCodesHandles(lazyEncodedState);
                 lazyEncodedState = null;
                 lazyFilterTargetCodes = null;
                 lazyFilterTargetCodesVersion = 0;
@@ -3535,23 +4017,21 @@ function crossfilter() {
                   }
                 }
                 applyRawNumericFilterToRange(0, n1);
-                lastAppendedCodes = null;
                 lo0 = 0;
                 hi0 = 0;
                 return;
               }
             }
           }
-          var appendedCodes = columnAccessorSegment
+          var appendedOk = columnAccessorSegment
             ? (columnAccessorSegment.arrowDictChunks
               ? appendLazyEncodedValuesFromArrowDict(columnAccessorSegment.arrowDictChunks, columnAccessorSegment.offset, n1)
               : (columnAccessorSegment.arrowUtf8Chunks
                 ? appendLazyEncodedValuesFromSource(extractArrowUtf8Range(columnAccessorSegment.arrowUtf8Chunks, columnAccessorSegment.offset, n1), null, 0, n1)
                 : appendLazyEncodedValuesFromSource(columnAccessorSegment.column, columnAccessorSegment.accessor, columnAccessorSegment.offset, n1)))
             : appendLazyEncodedValuesFromSource(ensureSourceValues(), null, 0, n1);
-          if (appendedCodes) {
+          if (appendedOk) {
             applyLazyFilterToRange(n0, n1);
-            lastAppendedCodes = appendedCodes;
             lo0 = 0;
             hi0 = 0;
             return;
@@ -3747,9 +4227,8 @@ function crossfilter() {
     // When all filters have updated, notify index listeners of the new values.
     function postAdd(newData, n0, n1) {
       if (deferredInit) return;
-      indexListeners.forEach(function(l) { l(newValues, newIndex, n0, n1, lastAppendedCodes); });
+      indexListeners.forEach(function(l) { l(newValues, newIndex, n0, n1); });
       newValues = newIndex = null;
-      lastAppendedCodes = null;
     }
 
     function removeData(reIndex) {
@@ -3763,7 +4242,7 @@ function crossfilter() {
           if (reIndex[ri] !== REMOVED_INDEX) ++rLen;
         }
         var nextRawVals = new Float64Array(rLen < 64 ? 64 : rLen);
-        var oldRawVals = rawNumericState.values;
+        var oldRawVals = getRawNumericValues();
         for (ri = 0, rj = 0; ri < reIndex.length; ++ri) {
           if (reIndex[ri] === REMOVED_INDEX) continue;
           nextRawVals[rj++] = oldRawVals[ri];
@@ -3772,6 +4251,8 @@ function crossfilter() {
         if (!rawHasMask && dimSlot.active) {
           filterStore.deactivate(dimSlot);
         }
+        freeRawNumericHandles(rawNumericState);
+        rawNumericState.numCol = null;
         rawNumericState.values = nextRawVals;
         rawNumericState.hasActiveFilterMask = rawHasMask;
         rawNumericState.lastMaskedCount = -1;
@@ -3914,9 +4395,9 @@ function crossfilter() {
 
     function materializeRawBrushBitset() {
       if (!rawNumericState || values) return;
-      var vals = rawNumericState.values;
+      var vals = getRawNumericValues();
       var writeMode = brushQueryKind === 'exact' ? 3 : 4;
-      var matched = filterStore.writePredicateNoDelta(dimSlot, writeMode, vals, brushLo, brushHi);
+      var matched = filterStore.writePredicateNoDelta(dimSlot, writeMode, vals, brushLo, brushHi, rawNumericState.numCol || rawNumericState);
       if (matched === n) {
         filterStore.deactivate(dimSlot);
         rawNumericState.hasActiveFilterMask = false;
@@ -3933,7 +4414,7 @@ function crossfilter() {
         ? encodeLazyFilterValues([brushLo])
         : computeLazyRangeCodes([brushLo, brushHi]);
       if (!targetCodes) {
-        filterStore.writePredicateNoDelta(dimSlot, 0, lazyEncodedState.codes, 0, 0);
+        filterStore.writePredicateNoDelta(dimSlot, 0, lazyEncodedState.codes, 0, 0, lazyEncodedState);
         lazyEncodedState.hasActiveFilterMask = true;
         lazyEncodedState.lastSelectedCount = 0;
         return;
@@ -3958,7 +4439,7 @@ function crossfilter() {
         argA = lazyEncodedState.selectionMarks;
         for (var mi = 0; mi < targetCount; ++mi) argA[targetCodes[mi]] = argB;
       }
-      filterStore.writePredicateNoDelta(dimSlot, writeMode, lazyEncodedState.codes, argA, argB);
+      filterStore.writePredicateNoDelta(dimSlot, writeMode, lazyEncodedState.codes, argA, argB, lazyEncodedState);
       lazyEncodedState.hasActiveFilterMask = true;
       lazyEncodedState.lastSelectedCount = selCount;
     }
@@ -3993,8 +4474,30 @@ function crossfilter() {
       brushLo = lo;
       brushHi = hi;
       brushDimSource = isRaw
-        ? function() { return { isNumeric: true, rawVals: rawNumericState.values, lazyCodes: null, lazyCodeToValue: null }; }
-        : function() { return { isNumeric: lazyEncodedState.isPureNumeric, rawVals: null, lazyCodes: lazyEncodedState.codes, lazyCodeToValue: lazyEncodedState.codeToValue }; };
+        ? function() {
+            return {
+              codesHandle: null,
+              getRawVals: getRawNumericValues,
+              isNumeric: true,
+              lazyCodeCounts: null,
+              lazyCodes: null,
+              lazyCodeToValue: null,
+              rawCol: rawNumericState.numCol || rawNumericState,
+              rawVals: getRawNumericValues()
+            };
+          }
+        : function() {
+            return {
+              codesHandle: lazyEncodedState,
+              getRawVals: null,
+              isNumeric: lazyEncodedState.isPureNumeric,
+              lazyCodeCounts: lazyEncodedState.codeCounts,
+              lazyCodes: lazyEncodedState.codes,
+              lazyCodeToValue: lazyEncodedState.codeToValue,
+              rawCol: null,
+              rawVals: null
+            };
+          };
       dimSlot.materialize = isRaw ? materializeRawBrushBitset : materializeLazyBrushBitset;
       filterStore.markDirty(dimSlot);
       if (isRaw) {
@@ -4374,7 +4877,7 @@ function crossfilter() {
       ensureDeferredReady();
 
       if (rawNumericState && !values) {
-        var rVals = rawNumericState.values,
+        var rVals = getRawNumericValues(),
             rMin,
             rMax,
             ri,
@@ -4382,12 +4885,18 @@ function crossfilter() {
             rActive = getActiveRows();
         if (!rActive) {
           if (!n) return { max: null, min: null };
+          if (rawNumericState.boundsVersion === rawNumericState.version) {
+            return { max: rawNumericState.cachedMax, min: rawNumericState.cachedMin };
+          }
           rMin = rMax = rVals[0];
           for (ri = 1; ri < n; ++ri) {
             rv = rVals[ri];
             if (rv < rMin) rMin = rv;
-            if (rv > rMax) rMax = rv;
+            else if (rv > rMax) rMax = rv;
           }
+          rawNumericState.cachedMin = rMin;
+          rawNumericState.cachedMax = rMax;
+          rawNumericState.boundsVersion = rawNumericState.version;
           return { max: rMax, min: rMin };
         }
         var rLen = rActive.length,
@@ -4547,7 +5056,7 @@ function crossfilter() {
         return null;
       }
 
-      var rawVals = isRaw ? rawNumericState.values : null,
+      var rawVals = isRaw ? getRawNumericValues() : null,
           codes = isRaw ? null : lazyEncodedState.codes,
           useNumeric = isRaw || lazyEncodedState.isPureNumeric,
           keyTable = isRaw ? null : (useNumeric ? lazyEncodedState.codeToValue : getLazyCodeRank()),
@@ -5064,10 +5573,12 @@ function crossfilter() {
           reduceSplitField = null,
           metricPlan = null,
           metricBuffers = null,
+          slotWasmCache = { _wasmHandle: null, _wasmMirror: null },
           unfilteredData = null,
           unfilteredRowCounts = null,
           unfilteredTmpCounts = null,
           unfilteredSlotCount = 0,
+          unfilteredRowLength = 0,
           unfilteredSplitMode = null,
           unfilteredSplitStride = 0,
           unfilteredValid = false,
@@ -5135,7 +5646,7 @@ function crossfilter() {
         if (!lazyIdentityMode || !lazyEncodedState) {
           return;
         }
-        if (lazyOrderVersion === lazyEncodedState.version) {
+        if (lazyOrderVersion === lazyEncodedState.dictVersion) {
           return;
         }
         var codeToValue = lazyEncodedState.codeToValue,
@@ -5170,7 +5681,7 @@ function crossfilter() {
 
         lazySortedCodes = sorted;
         k = sorted.length;
-        lazyOrderVersion = lazyEncodedState.version;
+        lazyOrderVersion = lazyEncodedState.dictVersion;
         lazyCodeToGroup = null;
         groups = null;
         valuesSynced = false;
@@ -5268,6 +5779,9 @@ function crossfilter() {
             keySet = new Map(),
             codeBuckets = new Array(codeLen),
             invalid = false;
+        unfilteredValid = false;
+        buffersHoldUnfiltered = false;
+        unfilteredRowLength = 0;
 
         for (c = 1; c < codeLen; ++c) {
           if (!codeCounts[c]) continue;
@@ -5324,6 +5838,27 @@ function crossfilter() {
         valuesSynced = false;
       }
 
+      function ensureGroupMetricBuffers(required, preserve) {
+        metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, required, preserve, getActiveWasmEngine());
+        return metricBuffers;
+      }
+
+      function freeGroupSlotWasm() {
+        var wasm = getExistingWasmEngine();
+        if (wasm) {
+          if (slotWasmCache._wasmHandle) wasm.freeHandle(slotWasmCache._wasmHandle);
+          if (slotWasmCache._wasmMirror) wasm.freeHandle(slotWasmCache._wasmMirror);
+        }
+        slotWasmCache._wasmHandle = null;
+        slotWasmCache._wasmMirror = null;
+        slotWasmCache._wasmMirrorSrc = null;
+        slotWasmCache._wasmMirrorLen = 0;
+      }
+
+      function getSlotCache() {
+        return lazyIdentityMode ? lazyEncodedState : slotWasmCache;
+      }
+
       function ensureRawBucketLayout() {
         if (!rawBucketMode || !rawNumericState) {
           return;
@@ -5332,8 +5867,7 @@ function crossfilter() {
           return;
         }
 
-        var vals = rawNumericState.values,
-            step = rawBucketTimeStep,
+        var step = rawBucketTimeStep,
             timeOff = rawBucketTimeOffset,
             start = rawBucketIndexedLength,
             keysArr = rawBucketKeys,
@@ -5353,16 +5887,42 @@ function crossfilter() {
         if (!groupIndex || groupIndex.length < n) {
           var nextCap = (groupIndex && groupIndex.length) ? groupIndex.length : 64;
           while (nextCap < n) nextCap <<= 1;
-          if (groupIndex && groupIndex.length > 0 && start > 0) {
-            var grown = new Uint32Array(nextCap);
-            grown.set(groupIndex.subarray(0, start));
-            groupIndex = grown;
-          } else {
-            groupIndex = new Uint32Array(nextCap);
+          var wasmRb = getActiveWasmEngine();
+          var rbDone = false;
+          if (wasmRb) {
+            var onRbRef = function(v) { groupIndex = v; };
+            var nextRbH;
+            if (slotWasmCache._wasmHandle && slotWasmCache._wasmHandle.alive) {
+              nextRbH = wasmRb.reallocU32(slotWasmCache._wasmHandle, nextCap, start, onRbRef);
+            } else {
+              if (slotWasmCache._wasmMirror) {
+                wasmRb.freeHandle(slotWasmCache._wasmMirror);
+                slotWasmCache._wasmMirror = null;
+              }
+              nextRbH = wasmRb.allocU32(nextCap, onRbRef);
+              if (nextRbH && groupIndex && start > 0) {
+                nextRbH.view.set(groupIndex.subarray(0, start));
+              }
+            }
+            if (nextRbH) {
+              slotWasmCache._wasmHandle = nextRbH;
+              groupIndex = nextRbH.view;
+              rbDone = true;
+            }
+          }
+          if (!rbDone) {
+            if (groupIndex && groupIndex.length > 0 && start > 0) {
+              var grown = new Uint32Array(nextCap);
+              grown.set(groupIndex.subarray(0, start));
+              groupIndex = grown;
+            } else {
+              groupIndex = new Uint32Array(nextCap);
+            }
           }
         }
 
-        var lastBk = NaN,
+        var vals = getRawNumericValues(),
+            lastBk = NaN,
             lastId = -1;
 
         if (step > 0) {
@@ -5479,6 +6039,7 @@ function crossfilter() {
         if (!rawBucketMode) {
           return;
         }
+        freeGroupSlotWasm();
         rawBucketKeys = null;
         rawBucketMap = null;
         rawBucketSortedOrder = null;
@@ -5496,6 +6057,7 @@ function crossfilter() {
         if (!rawBucketMode) {
           return;
         }
+        freeGroupSlotWasm();
         rawBucketMode = false;
         rawBucketKeys = null;
         rawBucketMap = null;
@@ -5762,6 +6324,7 @@ function crossfilter() {
         if (!lazyIdentityMode && !lazyBucketMode) {
           return;
         }
+        freeGroupSlotWasm();
 
         var wasIdentity = lazyIdentityMode;
         lazyIdentityMode = false;
@@ -5842,15 +6405,18 @@ function crossfilter() {
         sparseSplitStride = -1;
         unfilteredValid = false;
         buffersHoldUnfiltered = false;
+        unfilteredRowLength = 0;
       }
 
       function markBuffersHoldUnfiltered(totalSlots) {
         if (!metricPlan || !metricBuffers || totalSlots <= 0 || totalSlots * metricPlan.stride > 131072) {
           buffersHoldUnfiltered = false;
           unfilteredValid = false;
+          unfilteredRowLength = 0;
           return;
         }
         unfilteredSlotCount = totalSlots;
+        unfilteredRowLength = n;
         unfilteredSplitMode = splitMode;
         unfilteredSplitStride = splitActiveStride;
         unfilteredRowCounts = null;
@@ -5897,9 +6463,42 @@ function crossfilter() {
 
       function hasValidUnfilteredCache(totalSlots) {
         return (unfilteredValid || buffersHoldUnfiltered)
+          && unfilteredRowLength === n
           && unfilteredSlotCount === totalSlots
           && unfilteredSplitMode === splitMode
           && unfilteredSplitStride === splitActiveStride;
+      }
+
+      function canIncrementallyExtendUnfiltered(totalSlots) {
+        return (lazyIdentityMode || rawBucketMode || lazyBucketMode)
+          && !values
+          && (unfilteredValid || buffersHoldUnfiltered)
+          && unfilteredRowLength > 0
+          && unfilteredRowLength < n
+          && unfilteredSlotCount > 0
+          && totalSlots >= unfilteredSlotCount
+          && unfilteredSplitMode === splitMode
+          && unfilteredSplitStride === splitActiveStride
+          && (reduceMode === 'metricSpec' || (reduceMode === 'splitMetricSpec' && splitMode === 'dense'));
+      }
+
+      function prepareIncrementalUnfiltered(totalSlots) {
+        var stride = metricPlan.stride;
+        var prevSlots = unfilteredSlotCount;
+        var startRow = unfilteredRowLength;
+        if (buffersHoldUnfiltered) {
+          unfilteredValid = false;
+          ensureGroupMetricBuffers(totalSlots, true);
+        } else {
+          ensureGroupMetricBuffers(totalSlots, false);
+          metricBuffers.data.set(unfilteredData.subarray(0, prevSlots * stride));
+          unfilteredValid = false;
+        }
+        if (totalSlots > prevSlots) {
+          zeroMetricBuffersRange(metricBuffers, prevSlots, totalSlots);
+        }
+        buffersHoldUnfiltered = false;
+        return startRow;
       }
 
       function restoreUnfilteredIntoBuffers(totalSlots, forMutation) {
@@ -5910,10 +6509,14 @@ function crossfilter() {
           if (forMutation) {
             materializeUnfilteredCacheIfNeeded();
           }
+          // Ensure buffers live in WASM arena if WASM was toggled on after unfiltered build
+          if (getActiveWasmEngine()) {
+            ensureGroupMetricBuffers(totalSlots, true);
+          }
           return true;
         }
         if (!unfilteredData) return false;
-        metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, totalSlots, false);
+        ensureGroupMetricBuffers(totalSlots, false);
         metricBuffers.data.set(unfilteredData.subarray(0, totalSlots * metricPlan.stride));
         buffersHoldUnfiltered = !forMutation;
         return true;
@@ -5927,7 +6530,11 @@ function crossfilter() {
       }
 
       function coScanInfo() {
-        if (!resetNeeded || iterable || groupAll || reduceMode !== 'metricSpec' || !metricPlan || !metricPlan.canCoScan) {
+        if (!resetNeeded || iterable || groupAll || !metricPlan) {
+          return null;
+        }
+        var isSplit = reduceMode === 'splitMetricSpec';
+        if (!isSplit && (reduceMode !== 'metricSpec' || !metricPlan.canCoScan)) {
           return null;
         }
         if (lazyIdentityMode) {
@@ -5946,16 +6553,57 @@ function crossfilter() {
           return null;
         }
         var applyFilteredRemovals = hasOtherActiveDimensionFilters();
+        if (isSplit) {
+          var sCol = getSplitColumn(reduceSplitField);
+          var sStride = sCol.codeToKey.length;
+          if (!sStride || slotCount * sStride > 262144) {
+            return null;
+          }
+          var sTotalSlots = slotCount * sStride;
+          var splitInfo = {
+            buffers: metricBuffers,
+            commit: function() {
+              splitMode = 'dense';
+              splitActiveStride = sStride;
+              resetNeeded = false;
+              valuesSynced = false;
+            },
+            ensureBuffers: function() {
+              materializeUnfilteredCacheIfNeeded();
+              ensureGroupMetricBuffers(sTotalSlots, false);
+              splitInfo.buffers = metricBuffers;
+            },
+            getSlotArr: getPrimarySlotArray,
+            getSplitCodes: function() { return sCol.codes; },
+            groupRef: group,
+            isSplitDense: true,
+            plan: metricPlan,
+            slotArr: slotArr,
+            slotCache: getSlotCache(),
+            slotCount: sTotalSlots,
+            slotLen: n,
+            splitCache: sCol,
+            splitCodes: sCol.codes,
+            splitStride: sStride,
+            unfiltered: !applyFilteredRemovals,
+            usesGlobalActive: applyFilteredRemovals && !dimSlot.active
+          };
+          return splitInfo;
+        }
+        var incStart = (!applyFilteredRemovals && canIncrementallyExtendUnfiltered(slotCount))
+          ? unfilteredRowLength
+          : 0;
         var info = {
           buffers: metricBuffers,
           canComplement: function() {
             return hasValidUnfilteredCache(slotCount);
           },
           cleanupComplement: function(exclIndices, exclLen) {
+            var liveSlots = getPrimarySlotArray();
             var exCntOff = getExactCountOffset(metricPlan, getNumericColumn);
-            var trk = exCntOff < 0 ? ensureUnfilteredRowCounts(slotCount, slotArr, null, 0) : null;
+            var trk = exCntOff < 0 ? ensureUnfilteredRowCounts(slotCount, liveSlots, null, 0) : null;
             var tmpC = exCntOff < 0 ? ensureUnfilteredTmpCounts(slotCount) : null;
-            cleanupComplementEmptySlots(metricBuffers, metricPlan, exCntOff, slotArr, null, 0, trk, tmpC, exclIndices, exclLen, slotCount);
+            cleanupComplementEmptySlots(metricBuffers, metricPlan, exCntOff, liveSlots, null, 0, trk, tmpC, exclIndices, exclLen, slotCount);
           },
           coScanKey: metricPlan.coScanKey,
           commit: function(saveCache) {
@@ -5967,19 +6615,28 @@ function crossfilter() {
           },
           ensureBuffers: function() {
             materializeUnfilteredCacheIfNeeded();
-            metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, slotCount, false);
+            ensureGroupMetricBuffers(slotCount, false);
             info.buffers = metricBuffers;
           },
+          getSlotArr: getPrimarySlotArray,
           groupRef: group,
+          incrementalStart: incStart,
           plan: metricPlan,
+          prepareIncremental: function() {
+            var sRow = prepareIncrementalUnfiltered(slotCount);
+            info.buffers = metricBuffers;
+            return sRow;
+          },
           prepareZero: function() {
             materializeUnfilteredCacheIfNeeded();
-            metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, slotCount, false);
+            ensureGroupMetricBuffers(slotCount, false);
             zeroMetricBuffers(metricBuffers, slotCount);
             info.buffers = metricBuffers;
           },
           slotArr: slotArr,
+          slotCache: getSlotCache(),
           slotCount: slotCount,
+          slotLen: n,
           tryRestoreUnfiltered: function(forMutation) {
             if (restoreUnfilteredIntoBuffers(slotCount, !!forMutation)) {
               info.buffers = metricBuffers;
@@ -5998,10 +6655,11 @@ function crossfilter() {
 
       // Incorporates the specified new values into this group.
       // This function is responsible for updating groups and groupIndex.
-      function add(newValues, newIndex, n0, n1, appendedCodes) {
-        unfilteredValid = false;
-        buffersHoldUnfiltered = false;
+      function add(newValues, newIndex, n0, n1) {
         if (groupAll && (rawNumericState || lazyEncodedState) && !values) {
+          unfilteredValid = false;
+          buffersHoldUnfiltered = false;
+          unfilteredRowLength = 0;
           k = 1;
           if (!groups || !groups.length) {
             groups = [{ key: null, value: resetNeeded ? undefined : reduceInitial() }];
@@ -6041,6 +6699,10 @@ function crossfilter() {
           setFilterListener(updateMany, resetMany);
           return;
         }
+
+        unfilteredValid = false;
+        buffersHoldUnfiltered = false;
+        unfilteredRowLength = 0;
 
         if (iterable) {
           n0old = n0;
@@ -6206,6 +6868,7 @@ function crossfilter() {
       function removeData(reIndex) {
         unfilteredValid = false;
         buffersHoldUnfiltered = false;
+        unfilteredRowLength = 0;
         sparseLayoutVersionReset();
 
         if (rawBucketMode && rawNumericState && !values) {
@@ -6316,7 +6979,7 @@ function crossfilter() {
 
       // Reduces the specified selected or deselected records.
       function updateMany(filterSlot, added, removed, notFilter, forceReset) {
-        if (notFilter) { unfilteredValid = false; buffersHoldUnfiltered = false; }
+        if (notFilter) { unfilteredValid = false; buffersHoldUnfiltered = false; unfilteredRowLength = 0; }
         if (filterSlot === dimSlot || resetNeeded) return;
 
         var i,
@@ -6484,7 +7147,7 @@ function crossfilter() {
 
       // Reduces the specified selected or deselected records (cardinality 1).
       function updateOne(filterSlot, added, removed, notFilter, forceReset) {
-        if (notFilter) { unfilteredValid = false; buffersHoldUnfiltered = false; }
+        if (notFilter) { unfilteredValid = false; buffersHoldUnfiltered = false; unfilteredRowLength = 0; }
         if (filterSlot === dimSlot || resetNeeded) return;
 
         var i,
@@ -6681,21 +7344,30 @@ function crossfilter() {
           }
 
           if (reduceMode === 'metricSpec') {
+            var wasmReset = getActiveWasmEngine();
+            var sCache = getSlotCache();
             if (!applyFilteredRemovals) {
               if (!restoreUnfilteredIntoBuffers(slotCount, false)) {
-                buffersHoldUnfiltered = false;
-                unfilteredValid = false;
-                metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, slotCount, false);
-                zeroMetricBuffers(metricBuffers, slotCount);
-                reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, slotArr, n, slotCount);
-                markBuffersHoldUnfiltered(slotCount);
+                if (canIncrementallyExtendUnfiltered(slotCount)) {
+                  var incStart = prepareIncrementalUnfiltered(slotCount);
+                  reduceGroupedRange(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), incStart, n, slotCount, wasmReset, sCache);
+                  markBuffersHoldUnfiltered(slotCount);
+                } else {
+                  buffersHoldUnfiltered = false;
+                  unfilteredValid = false;
+                  unfilteredRowLength = 0;
+                  ensureGroupMetricBuffers(slotCount, false);
+                  zeroMetricBuffers(metricBuffers, slotCount);
+                  reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), n, slotCount, wasmReset, sCache);
+                  markBuffersHoldUnfiltered(slotCount);
+                }
               }
             } else if (brushActive && brushFalcon && transientFilterDepth === 0 && !dimSlot.active && brushFalcon.hasGroup(group)) {
               var singleInfo = {
                 buffers: metricBuffers,
                 ensureBuffers: function() {
                   materializeUnfilteredCacheIfNeeded();
-                  metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, slotCount, false);
+                  ensureGroupMetricBuffers(slotCount, false);
                   singleInfo.buffers = metricBuffers;
                 },
                 groupRef: group,
@@ -6707,7 +7379,7 @@ function crossfilter() {
               var mActCnt = !dimSlot.active ? filteredCount() : filterStore.countActive(dimSlot);
               if (mActCnt === 0) {
                 materializeUnfilteredCacheIfNeeded();
-                metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, slotCount, false);
+                ensureGroupMetricBuffers(slotCount, false);
                 zeroMetricBuffers(metricBuffers, slotCount);
               } else if (mActCnt === n && restoreUnfilteredIntoBuffers(slotCount, false)) {
                 // restored from unfiltered cache
@@ -6715,24 +7387,26 @@ function crossfilter() {
                 var mExcl = getExcludedRows(dimSlot.active ? dimSlot : null);
                 restoreUnfilteredIntoBuffers(slotCount, true);
                 if (mExcl.length > 0) {
-                  reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, slotArr, mExcl.indices, mExcl.length, -1, slotCount);
+                  reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), mExcl.handle ? mExcl.handle.view : mExcl.indices, mExcl.length, -1, slotCount, wasmReset, mExcl.handle, sCache, n);
+                  var liveMSlots = getPrimarySlotArray();
+                  var liveMExcl = mExcl.handle ? mExcl.handle.view : mExcl.indices;
                   var mExCntOff = getExactCountOffset(metricPlan, getNumericColumn);
-                  var mTrk = mExCntOff < 0 ? ensureUnfilteredRowCounts(slotCount, slotArr, null, 0) : null;
+                  var mTrk = mExCntOff < 0 ? ensureUnfilteredRowCounts(slotCount, liveMSlots, null, 0) : null;
                   cleanupComplementEmptySlots(
-                    metricBuffers, metricPlan, mExCntOff, slotArr, null, 0,
+                    metricBuffers, metricPlan, mExCntOff, liveMSlots, null, 0,
                     mTrk, mExCntOff < 0 ? ensureUnfilteredTmpCounts(slotCount) : null,
-                    mExcl.indices, mExcl.length, slotCount
+                    liveMExcl, mExcl.length, slotCount
                   );
                 }
               } else {
                 materializeUnfilteredCacheIfNeeded();
-                metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, slotCount, false);
+                ensureGroupMetricBuffers(slotCount, false);
                 zeroMetricBuffers(metricBuffers, slotCount);
                 rows = !dimSlot.active ? getActiveRows() : collectZeroExceptRows(dimSlot);
                 if (!rows) {
-                  reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, slotArr, n, slotCount);
+                  reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), n, slotCount, wasmReset, sCache);
                 } else {
-                  reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, slotArr, rows.indices, rows.length, 1, slotCount);
+                  reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), rows.handle ? rows.handle.view : rows.indices, rows.length, 1, slotCount, wasmReset, rows.handle, sCache, n);
                 }
               }
             }
@@ -6741,6 +7415,8 @@ function crossfilter() {
           }
 
           if (reduceMode === 'splitMetricSpec') {
+            var wasmSplitR = getActiveWasmEngine();
+            var spSlotCache = getSlotCache();
             var splitCol = getSplitColumn(reduceSplitField),
                 stride = splitCol.codeToKey.length;
             splitActiveStride = stride;
@@ -6748,7 +7424,8 @@ function crossfilter() {
               splitMode = 'dense';
               buffersHoldUnfiltered = false;
               unfilteredValid = false;
-              metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+              unfilteredRowLength = 0;
+              ensureGroupMetricBuffers(1, false);
               zeroMetricBuffers(metricBuffers, 1);
               valuesSynced = false;
               return;
@@ -6758,18 +7435,38 @@ function crossfilter() {
               var totalSlots = slotCount * stride;
               if (!applyFilteredRemovals) {
                 if (!restoreUnfilteredIntoBuffers(totalSlots, false)) {
-                  buffersHoldUnfiltered = false;
-                  unfilteredValid = false;
-                  metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, totalSlots, false);
-                  zeroMetricBuffers(metricBuffers, totalSlots);
-                  reduceSplitDenseAll(metricBuffers, metricPlan, getNumericColumn, slotArr, splitCol.codes, stride, n, totalSlots);
-                  markBuffersHoldUnfiltered(totalSlots);
+                  if (canIncrementallyExtendUnfiltered(totalSlots)) {
+                    var incSplitStart = prepareIncrementalUnfiltered(totalSlots);
+                    reduceSplitDenseRange(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), splitCol.codes, stride, incSplitStart, n, totalSlots, wasmSplitR, spSlotCache, splitCol);
+                    markBuffersHoldUnfiltered(totalSlots);
+                  } else {
+                    buffersHoldUnfiltered = false;
+                    unfilteredValid = false;
+                    unfilteredRowLength = 0;
+                    ensureGroupMetricBuffers(totalSlots, false);
+                    zeroMetricBuffers(metricBuffers, totalSlots);
+                    reduceSplitDenseAll(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), splitCol.codes, stride, n, totalSlots, wasmSplitR, spSlotCache, splitCol);
+                    markBuffersHoldUnfiltered(totalSlots);
+                  }
                 }
+              } else if (brushActive && brushFalcon && transientFilterDepth === 0 && !dimSlot.active && brushFalcon.hasGroup(group)) {
+                var splitSingleInfo = {
+                  buffers: metricBuffers,
+                  ensureBuffers: function() {
+                    materializeUnfilteredCacheIfNeeded();
+                    ensureGroupMetricBuffers(totalSlots, false);
+                    splitSingleInfo.buffers = metricBuffers;
+                  },
+                  groupRef: group,
+                  slotArr: slotArr,
+                  slotCount: totalSlots
+                };
+                brushFalcon.applyQuerySingle(brushQueryKind, brushLo, brushHi, splitSingleInfo);
               } else {
                 var sdActCnt = !dimSlot.active ? filteredCount() : filterStore.countActive(dimSlot);
                 if (sdActCnt === 0) {
                   materializeUnfilteredCacheIfNeeded();
-                  metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, totalSlots, false);
+                  ensureGroupMetricBuffers(totalSlots, false);
                   zeroMetricBuffers(metricBuffers, totalSlots);
                 } else if (sdActCnt === n && restoreUnfilteredIntoBuffers(totalSlots, false)) {
                   // restored from unfiltered cache
@@ -6777,24 +7474,26 @@ function crossfilter() {
                   var sdExcl = getExcludedRows(dimSlot.active ? dimSlot : null);
                   restoreUnfilteredIntoBuffers(totalSlots, true);
                   if (sdExcl.length > 0) {
-                    reduceSplitDenseIndexed(metricBuffers, metricPlan, getNumericColumn, slotArr, splitCol.codes, stride, sdExcl.indices, sdExcl.length, -1, totalSlots);
+                    reduceSplitDenseIndexed(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), splitCol.codes, stride, sdExcl.handle ? sdExcl.handle.view : sdExcl.indices, sdExcl.length, -1, totalSlots, wasmSplitR, sdExcl.handle, spSlotCache, splitCol, n);
+                    var liveSdSlots = getPrimarySlotArray();
+                    var liveSdExcl = sdExcl.handle ? sdExcl.handle.view : sdExcl.indices;
                     var sdExCntOff = getExactCountOffset(metricPlan, getNumericColumn);
-                    var sdTrk = sdExCntOff < 0 ? ensureUnfilteredRowCounts(totalSlots, slotArr, splitCol.codes, stride) : null;
+                    var sdTrk = sdExCntOff < 0 ? ensureUnfilteredRowCounts(totalSlots, liveSdSlots, splitCol.codes, stride) : null;
                     cleanupComplementEmptySlots(
-                      metricBuffers, metricPlan, sdExCntOff, slotArr, splitCol.codes, stride,
+                      metricBuffers, metricPlan, sdExCntOff, liveSdSlots, splitCol.codes, stride,
                       sdTrk, sdExCntOff < 0 ? ensureUnfilteredTmpCounts(totalSlots) : null,
-                      sdExcl.indices, sdExcl.length, totalSlots
+                      liveSdExcl, sdExcl.length, totalSlots
                     );
                   }
                 } else {
                   materializeUnfilteredCacheIfNeeded();
-                  metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, totalSlots, false);
+                  ensureGroupMetricBuffers(totalSlots, false);
                   zeroMetricBuffers(metricBuffers, totalSlots);
                   rows = !dimSlot.active ? getActiveRows() : collectZeroExceptRows(dimSlot);
                   if (!rows) {
-                    reduceSplitDenseAll(metricBuffers, metricPlan, getNumericColumn, slotArr, splitCol.codes, stride, n, totalSlots);
+                    reduceSplitDenseAll(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), splitCol.codes, stride, n, totalSlots, wasmSplitR, spSlotCache, splitCol);
                   } else {
-                    reduceSplitDenseIndexed(metricBuffers, metricPlan, getNumericColumn, slotArr, splitCol.codes, stride, rows.indices, rows.length, 1, totalSlots);
+                    reduceSplitDenseIndexed(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), splitCol.codes, stride, rows.handle ? rows.handle.view : rows.indices, rows.length, 1, totalSlots, wasmSplitR, rows.handle, spSlotCache, splitCol, n);
                   }
                 }
               }
@@ -6806,7 +7505,8 @@ function crossfilter() {
                 if (!restoreUnfilteredIntoBuffers(sparsePairCount, false)) {
                   buffersHoldUnfiltered = false;
                   unfilteredValid = false;
-                  metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, spSlots, false);
+                  unfilteredRowLength = 0;
+                  ensureGroupMetricBuffers(spSlots, false);
                   zeroMetricBuffers(metricBuffers, sparsePairCount);
                   reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, sparsePairGroupIds, n, sparsePairCount);
                   markBuffersHoldUnfiltered(sparsePairCount);
@@ -6815,7 +7515,7 @@ function crossfilter() {
                 var spActCnt = !dimSlot.active ? filteredCount() : filterStore.countActive(dimSlot);
                 if (spActCnt === 0) {
                   materializeUnfilteredCacheIfNeeded();
-                  metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, spSlots, false);
+                  ensureGroupMetricBuffers(spSlots, false);
                   zeroMetricBuffers(metricBuffers, sparsePairCount);
                 } else if (spActCnt === n && restoreUnfilteredIntoBuffers(sparsePairCount, false)) {
                   // restored from unfiltered cache
@@ -6823,24 +7523,25 @@ function crossfilter() {
                   var spExcl = getExcludedRows(dimSlot.active ? dimSlot : null);
                   restoreUnfilteredIntoBuffers(sparsePairCount, true);
                   if (spExcl.length > 0) {
-                    reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, sparsePairGroupIds, spExcl.indices, spExcl.length, -1, sparsePairCount);
+                    var liveSpExcl = spExcl.handle ? spExcl.handle.view : spExcl.indices;
+                    reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, sparsePairGroupIds, liveSpExcl, spExcl.length, -1, sparsePairCount);
                     var spExCntOff = getExactCountOffset(metricPlan, getNumericColumn);
                     var spTrk = spExCntOff < 0 ? ensureUnfilteredRowCounts(sparsePairCount, sparsePairGroupIds, null, 0) : null;
                     cleanupComplementEmptySlots(
                       metricBuffers, metricPlan, spExCntOff, sparsePairGroupIds, null, 0,
                       spTrk, spExCntOff < 0 ? ensureUnfilteredTmpCounts(sparsePairCount) : null,
-                      spExcl.indices, spExcl.length, sparsePairCount
+                      liveSpExcl, spExcl.length, sparsePairCount
                     );
                   }
                 } else {
                   materializeUnfilteredCacheIfNeeded();
-                  metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, spSlots, false);
+                  ensureGroupMetricBuffers(spSlots, false);
                   zeroMetricBuffers(metricBuffers, sparsePairCount);
                   rows = !dimSlot.active ? getActiveRows() : collectZeroExceptRows(dimSlot);
                   if (!rows) {
                     reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, sparsePairGroupIds, n, sparsePairCount);
                   } else {
-                    reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, sparsePairGroupIds, rows.indices, rows.length, 1, sparsePairCount);
+                    reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, sparsePairGroupIds, rows.handle ? rows.handle.view : rows.indices, rows.length, 1, sparsePairCount);
                   }
                 }
               }
@@ -6926,18 +7627,20 @@ function crossfilter() {
           }
 
           if (reduceMode === 'metricSpec') {
+            var wasmOne = getActiveWasmEngine();
             buffersHoldUnfiltered = false;
             unfilteredValid = false;
-            metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+            unfilteredRowLength = 0;
+            ensureGroupMetricBuffers(1, false);
             zeroMetricBuffers(metricBuffers, 1);
             if (!applyFilteredRemovals) {
-              reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n);
+              reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n, wasmOne);
             } else {
               rows = !dimSlot.active ? getActiveRows() : collectZeroExceptRows(dimSlot);
               if (!rows) {
-                reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n);
+                reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n, wasmOne);
               } else {
-                reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, rows.indices, rows.length, 1);
+                reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, rows.handle ? rows.handle.view : rows.indices, rows.length, 1, rows.handle);
               }
             }
             valuesSynced = false;
@@ -6945,23 +7648,25 @@ function crossfilter() {
           }
 
           if (reduceMode === 'splitMetricSpec') {
+            var wasmOneSp = getActiveWasmEngine();
             buffersHoldUnfiltered = false;
             unfilteredValid = false;
+            unfilteredRowLength = 0;
             var splitCol = getSplitColumn(reduceSplitField),
                 stride = splitCol.codeToKey.length;
             splitMode = 'dense';
             splitActiveStride = stride;
-            metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, stride || 1, false);
+            ensureGroupMetricBuffers(stride || 1, false);
             zeroMetricBuffers(metricBuffers, stride);
             if (stride > 0) {
               if (!applyFilteredRemovals) {
-                reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, splitCol.codes, n, stride);
+                reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, splitCol.codes, n, stride, wasmOneSp, splitCol);
               } else {
                 rows = !dimSlot.active ? getActiveRows() : collectZeroExceptRows(dimSlot);
                 if (!rows) {
-                  reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, splitCol.codes, n, stride);
+                  reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, splitCol.codes, n, stride, wasmOneSp, splitCol);
                 } else {
-                  reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, splitCol.codes, rows.indices, rows.length, 1, stride);
+                  reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, splitCol.codes, rows.handle ? rows.handle.view : rows.indices, rows.length, 1, stride, wasmOneSp, rows.handle, splitCol, n);
                 }
               }
             }
@@ -7088,14 +7793,16 @@ function crossfilter() {
         reduceMetricSpec = resolved ? resolved.metrics : null;
         reduceSplitField = resolved ? resolved.splitField : null;
         metricPlan = reduceMetricSpec ? compileMetricPlan(reduceMetricSpec) : null;
+        freeMetricBuffers(metricBuffers, getExistingWasmEngine());
         metricBuffers = null;
         unfilteredValid = false;
         buffersHoldUnfiltered = false;
+        unfilteredRowLength = 0;
         unfilteredData = null;
         unfilteredRowCounts = null;
         unfilteredTmpCounts = null;
         if (brushFalcon && brushFalcon.hasGroup(group)) {
-          brushFalcon = null;
+          clearBrushFalcon();
           brushBuildFailed = false;
         }
         splitMode = null;
@@ -7150,13 +7857,17 @@ function crossfilter() {
 
       // Removes this group and associated event listeners.
       function dispose() {
+        freeMetricBuffers(metricBuffers, getExistingWasmEngine());
+        metricBuffers = null;
+        freeGroupSlotWasm();
         unfilteredValid = false;
         buffersHoldUnfiltered = false;
+        unfilteredRowLength = 0;
         unfilteredData = null;
         unfilteredRowCounts = null;
         unfilteredTmpCounts = null;
         if (brushFalcon && brushFalcon.hasGroup(group)) {
-          brushFalcon = null;
+          clearBrushFalcon();
           brushBuildFailed = false;
         }
         var i = filterListeners.indexOf(update);
@@ -7203,6 +7914,8 @@ function crossfilter() {
       if (brushDimSlot === dimSlot) {
         invalidateBrushState();
       }
+      freeLazyCodesHandles(lazyEncodedState);
+      freeRawNumericHandles(rawNumericState);
       filterStore.freeSlot(dimSlot);
       return dimension;
     }
@@ -7233,6 +7946,7 @@ function crossfilter() {
         metricBuffers = null,
         unfilteredData = null,
         unfilteredValid = false,
+        unfilteredRowLength = 0,
         reduceMode = null,
         valueSynced = false,
         resetNeeded = true,
@@ -7249,13 +7963,30 @@ function crossfilter() {
       }
       unfilteredData.set(metricBuffers.data.subarray(0, stride));
       unfilteredValid = true;
+      unfilteredRowLength = n;
+    }
+
+    function ensureScalarMetricBuffers() {
+      metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false, getActiveWasmEngine());
+      return metricBuffers;
     }
 
     function restoreUnfilteredScalar() {
-      if (!unfilteredValid || !unfilteredData || !metricPlan) return false;
-      metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+      if (!unfilteredValid || !unfilteredData || !metricPlan || unfilteredRowLength !== n) return false;
+      ensureScalarMetricBuffers();
       metricBuffers.data.set(unfilteredData.subarray(0, metricPlan.stride));
       return true;
+    }
+
+    function canIncrementallyExtendScalar() {
+      return unfilteredValid && unfilteredData !== null && metricPlan !== null
+        && unfilteredRowLength > 0 && unfilteredRowLength < n;
+    }
+
+    function prepareIncrementalScalar() {
+      ensureScalarMetricBuffers();
+      metricBuffers.data.set(unfilteredData.subarray(0, metricPlan.stride));
+      return unfilteredRowLength;
     }
 
     function coScanInfo() {
@@ -7263,10 +7994,11 @@ function crossfilter() {
         return null;
       }
       var applyFilteredRemovals = hasAnyActiveDimensionFilters();
+      var incStart = (!applyFilteredRemovals && canIncrementallyExtendScalar()) ? unfilteredRowLength : 0;
       var info = {
         buffers: metricBuffers,
         canComplement: function() {
-          return unfilteredValid && unfilteredData !== null;
+          return unfilteredValid && unfilteredData !== null && unfilteredRowLength === n;
         },
         coScanKey: metricPlan.coScanKey,
         commit: function(saveCache) {
@@ -7275,13 +8007,19 @@ function crossfilter() {
           valueSynced = false;
         },
         ensureBuffers: function() {
-          metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+          ensureScalarMetricBuffers();
           info.buffers = metricBuffers;
         },
         groupRef: group,
+        incrementalStart: incStart,
         plan: metricPlan,
+        prepareIncremental: function() {
+          var sRow = prepareIncrementalScalar();
+          info.buffers = metricBuffers;
+          return sRow;
+        },
         prepareZero: function() {
-          metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+          ensureScalarMetricBuffers();
           zeroMetricBuffers(metricBuffers, 1);
           info.buffers = metricBuffers;
         },
@@ -7310,9 +8048,19 @@ function crossfilter() {
 
     // Incorporates the specified new values into this group.
     function add(newData, n0) {
-      unfilteredValid = false;
       var i,
           applyFilteredRemovals = hasAnyActiveDimensionFilters();
+
+      if (reduceMode === 'metricSpec') {
+        if (n > n0) {
+          resetNeeded = true;
+          valueSynced = false;
+        }
+        return;
+      }
+
+      unfilteredValid = false;
+      unfilteredRowLength = 0;
 
       if (resetNeeded) return;
 
@@ -7323,25 +8071,6 @@ function crossfilter() {
           for (i = n0; i < n; ++i) {
             if (filterStore.isActive(i)) reduceValue += 1;
           }
-        }
-        return;
-      }
-
-      if (reduceMode === 'metricSpec') {
-        var addedLen = n - n0;
-        if (!addedLen) return;
-        deltaWorkBuf = ensureUint32Capacity(deltaWorkBuf, addedLen);
-        var count = 0;
-        if (!applyFilteredRemovals) {
-          for (i = n0; i < n; ++i) deltaWorkBuf[count++] = i;
-        } else {
-          for (i = n0; i < n; ++i) {
-            if (filterStore.isActive(i)) deltaWorkBuf[count++] = i;
-          }
-        }
-        if (count > 0) {
-          reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, deltaWorkBuf, count, 1);
-          valueSynced = false;
         }
         return;
       }
@@ -7358,7 +8087,10 @@ function crossfilter() {
 
     // Reduces the specified selected or deselected records.
     function update(filterSlot, added, removed, notFilter, forceReset) {
-      if (notFilter) unfilteredValid = false;
+      if (notFilter) {
+        unfilteredValid = false;
+        unfilteredRowLength = 0;
+      }
       var i,
           k,
           len;
@@ -7437,18 +8169,25 @@ function crossfilter() {
       }
 
       if (reduceMode === 'metricSpec') {
+        var wasmScalar = getActiveWasmEngine();
         if (!applyFilteredRemovals) {
           if (!restoreUnfilteredScalar()) {
-            metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
-            zeroMetricBuffers(metricBuffers, 1);
-            reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n);
-            saveUnfilteredScalar();
+            if (canIncrementallyExtendScalar()) {
+              var scalarIncStart = prepareIncrementalScalar();
+              reduceScalarRange(metricBuffers, metricPlan, getNumericColumn, scalarIncStart, n, wasmScalar);
+              saveUnfilteredScalar();
+            } else {
+              ensureScalarMetricBuffers();
+              zeroMetricBuffers(metricBuffers, 1);
+              reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n, wasmScalar);
+              saveUnfilteredScalar();
+            }
           }
         } else if (brushActive && brushFalcon && transientFilterDepth === 0 && brushFalcon.hasGroup(group)) {
           var kpiSingle = {
             buffers: metricBuffers,
             ensureBuffers: function() {
-              metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+              ensureScalarMetricBuffers();
               kpiSingle.buffers = metricBuffers;
             },
             groupRef: group,
@@ -7459,24 +8198,24 @@ function crossfilter() {
         } else {
           var sActCnt = filteredCount();
           if (sActCnt === 0) {
-            metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+            ensureScalarMetricBuffers();
             zeroMetricBuffers(metricBuffers, 1);
           } else if (sActCnt === n && restoreUnfilteredScalar()) {
             // restored from unfiltered cache
-          } else if (sActCnt > (n >>> 1) && unfilteredValid && canPlanUseComplement(metricPlan, getNumericColumn)) {
+          } else if (sActCnt > (n >>> 1) && unfilteredValid && unfilteredRowLength === n && canPlanUseComplement(metricPlan, getNumericColumn)) {
             var sExcl = getExcludedRows(null);
             restoreUnfilteredScalar();
             if (sExcl.length > 0) {
-              reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, sExcl.indices, sExcl.length, -1);
+              reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, sExcl.handle ? sExcl.handle.view : sExcl.indices, sExcl.length, -1, sExcl.handle);
             }
           } else {
-            metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+            ensureScalarMetricBuffers();
             zeroMetricBuffers(metricBuffers, 1);
             var active = getActiveRows();
             if (!active) {
-              reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n);
+              reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n, wasmScalar);
             } else {
-              reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, active.indices, active.length, 1);
+              reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, active.handle ? active.handle.view : active.indices, active.length, 1, active.handle);
             }
           }
         }
@@ -7505,11 +8244,13 @@ function crossfilter() {
       var resolved = resolveReduceMetricSpec(addFn, removeFn, initialFn);
       reduceMetricSpec = resolved && !resolved.splitField ? resolved.metrics : null;
       metricPlan = reduceMetricSpec ? compileMetricPlan(reduceMetricSpec) : null;
+      freeMetricBuffers(metricBuffers, getExistingWasmEngine());
       metricBuffers = null;
       unfilteredValid = false;
+      unfilteredRowLength = 0;
       unfilteredData = null;
       if (brushFalcon && brushFalcon.hasGroup(group)) {
-        brushFalcon = null;
+        clearBrushFalcon();
         brushBuildFailed = false;
       }
       reduceMode = reduceMetricSpec ? 'metricSpec' : null;
@@ -7553,10 +8294,13 @@ function crossfilter() {
 
     // Removes this group and associated event listeners.
     function dispose() {
+      freeMetricBuffers(metricBuffers, getExistingWasmEngine());
+      metricBuffers = null;
       unfilteredValid = false;
+      unfilteredRowLength = 0;
       unfilteredData = null;
       if (brushFalcon && brushFalcon.hasGroup(group)) {
-        brushFalcon = null;
+        clearBrushFalcon();
         brushBuildFailed = false;
       }
       var i = filterListeners.indexOf(update);

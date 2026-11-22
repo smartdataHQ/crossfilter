@@ -1426,10 +1426,19 @@ export function createDashboardRuntime(crossfilter, options) {
 
   var cf = createCrossfilterInstance(crossfilter, options);
 
-  if (typeof cf.configureRuntime === "function") {
-    cf.configureRuntime({ wasm: options.wasm !== false });
-  } else {
-    crossfilter.configureRuntime({ wasm: options.wasm !== false });
+  if (options.wasm !== undefined || options.wasmThreshold !== undefined) {
+    var runtimeOpts = {};
+    if (options.wasm !== undefined) {
+      runtimeOpts.wasm = options.wasm;
+    }
+    if (options.wasmThreshold !== undefined) {
+      runtimeOpts.wasmThreshold = options.wasmThreshold;
+    }
+    if (typeof cf.configureRuntime === "function") {
+      cf.configureRuntime(runtimeOpts);
+    } else {
+      crossfilter.configureRuntime(runtimeOpts);
+    }
   }
 
   var groupSpecs = options.groups || [];
@@ -1478,7 +1487,7 @@ export function createDashboardRuntime(crossfilter, options) {
     }
 
     for (field in currentFilters) {
-      if (seen.has(field)) {
+      if (seen.has(field) || !currentFilters[field]) {
         continue;
       }
       if (dimensions[field]) {
@@ -1812,6 +1821,9 @@ export function createDashboardRuntime(crossfilter, options) {
       if (rowCountGroup) rowCountGroup.dispose();
       for (var dimensionIndex = 0; dimensionIndex < dimensionFields.length; ++dimensionIndex) {
         dimensions[dimensionFields[dimensionIndex]].dispose();
+      }
+      if (typeof cf._disposeWasm === "function") {
+        cf._disposeWasm();
       }
     },
     createGroup: function(spec) {

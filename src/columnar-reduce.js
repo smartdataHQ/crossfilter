@@ -181,9 +181,53 @@ export function compileMetricPlan(metricSpec) {
   };
 }
 
-export function ensureMetricBuffers(buffers, plan, required, preserve) {
+export function ensureMetricBuffers(buffers, plan, required, preserve, wasmEngine) {
   var stride = plan.stride;
   var nextCap, nextData, copyLen;
+
+  if (wasmEngine) {
+    if (
+      buffers
+      && buffers.stride === stride
+      && buffers.capacity >= required
+      && buffers._wasmHandle
+      && buffers._wasmHandle.alive
+      && buffers.data.buffer === wasmEngine.memory.buffer
+    ) {
+      return buffers;
+    }
+    if (buffers && buffers.stride === stride && buffers.capacity > 0) {
+      nextCap = buffers.capacity;
+      while (nextCap < required) {
+        nextCap = nextCap < 65536 ? nextCap * 2 : required;
+      }
+    } else {
+      nextCap = required < 64 ? 64 : required;
+    }
+    var outBuf = {
+      _wasmHandle: null,
+      capacity: nextCap,
+      data: null,
+      stride: stride
+    };
+    var onRef = function(v) { outBuf.data = v; };
+    var nextH;
+    if (buffers && buffers._wasmHandle && buffers._wasmHandle.alive) {
+      copyLen = (preserve && buffers.stride === stride && buffers.capacity > 0) ? buffers.capacity * stride : 0;
+      nextH = wasmEngine.reallocF64(buffers._wasmHandle, nextCap * stride, copyLen, onRef);
+    } else {
+      nextH = wasmEngine.allocF64(nextCap * stride, onRef);
+      if (nextH && preserve && buffers && buffers.stride === stride && buffers.capacity > 0) {
+        copyLen = buffers.capacity * stride;
+        nextH.view.set(buffers.data.subarray(0, copyLen));
+      }
+    }
+    if (nextH) {
+      outBuf._wasmHandle = nextH;
+      outBuf.data = nextH.view;
+      return outBuf;
+    }
+  }
 
   if (buffers && buffers.stride === stride && buffers.capacity >= required) {
     return buffers;
@@ -205,15 +249,29 @@ export function ensureMetricBuffers(buffers, plan, required, preserve) {
   }
 
   return {
+    _wasmHandle: null,
     capacity: nextCap,
     data: nextData,
     stride: stride
   };
 }
 
+export function freeMetricBuffers(buffers, wasmEngine) {
+  if (buffers && buffers._wasmHandle && wasmEngine) {
+    wasmEngine.freeHandle(buffers._wasmHandle);
+    buffers._wasmHandle = null;
+  }
+}
+
 export function zeroMetricBuffers(buffers, slotCount) {
   if (slotCount > 0) {
     buffers.data.fill(0, 0, slotCount * buffers.stride);
+  }
+}
+
+export function zeroMetricBuffersRange(buffers, startSlot, endSlot) {
+  if (endSlot > startSlot) {
+    buffers.data.fill(0, startSlot * buffers.stride, endSlot * buffers.stride);
   }
 }
 
@@ -257,39 +315,39 @@ function mirrorExtraAvgCounts(data, stride, slotCount, srcOff, extraAvgOffs) {
 }
 
 // ============================================================================
-// Single-group interleaved AoS leaf kernels (ALL rows 0..n-1)
+// Single-group interleaved AoS leaf kernels (CONTIGUOUS range startRow..endRow-1)
 // ============================================================================
 
-function aoCountAll(data, stride, cOff, groupIds, n) {
-  for (var i = 0; i < n; ++i) data[groupIds[i] * stride + cOff] += 1;
+function aoCountRange(data, stride, cOff, groupIds, startRow, endRow) {
+  for (var i = startRow; i < endRow; ++i) data[groupIds[i] * stride + cOff] += 1;
 }
 
-function ao1All(data, stride, cOff, o0, groupIds, v0, n) {
+function ao1Range(data, stride, cOff, o0, groupIds, v0, startRow, endRow) {
   var i, o;
   if (cOff >= 0) {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = groupIds[i] * stride;
       data[o + cOff] += 1;
       data[o + o0] += v0[i];
     }
   } else if (stride === 1 && o0 === 0) {
-    for (i = 0; i < n; ++i) data[groupIds[i]] += v0[i];
+    for (i = startRow; i < endRow; ++i) data[groupIds[i]] += v0[i];
   } else {
-    for (i = 0; i < n; ++i) data[groupIds[i] * stride + o0] += v0[i];
+    for (i = startRow; i < endRow; ++i) data[groupIds[i] * stride + o0] += v0[i];
   }
 }
 
-function ao2All(data, stride, cOff, o0, o1, groupIds, v0, v1, n) {
+function ao2Range(data, stride, cOff, o0, o1, groupIds, v0, v1, startRow, endRow) {
   var i, o;
   if (cOff >= 0) {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = groupIds[i] * stride;
       data[o + cOff] += 1;
       data[o + o0] += v0[i];
       data[o + o1] += v1[i];
     }
   } else {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = groupIds[i] * stride;
       data[o + o0] += v0[i];
       data[o + o1] += v1[i];
@@ -297,10 +355,10 @@ function ao2All(data, stride, cOff, o0, o1, groupIds, v0, v1, n) {
   }
 }
 
-function ao3All(data, stride, cOff, o0, o1, o2, groupIds, v0, v1, v2, n) {
+function ao3Range(data, stride, cOff, o0, o1, o2, groupIds, v0, v1, v2, startRow, endRow) {
   var i, o;
   if (cOff >= 0) {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = groupIds[i] * stride;
       data[o + cOff] += 1;
       data[o + o0] += v0[i];
@@ -308,7 +366,7 @@ function ao3All(data, stride, cOff, o0, o1, o2, groupIds, v0, v1, v2, n) {
       data[o + o2] += v2[i];
     }
   } else {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = groupIds[i] * stride;
       data[o + o0] += v0[i];
       data[o + o1] += v1[i];
@@ -317,55 +375,55 @@ function ao3All(data, stride, cOff, o0, o1, o2, groupIds, v0, v1, v2, n) {
   }
 }
 
-function ao4All(data, stride, cOff, o0, o1, o2, o3, groupIds, v0, v1, v2, v3, n) {
+function ao4Range(data, stride, cOff, o0, o1, o2, o3, groupIds, v0, v1, v2, v3, startRow, endRow) {
   var i, o;
   if (cOff >= 0) {
-    for (i = 0; i < n; ++i) {
-      o = groupIds[i] * stride;
-      data[o + cOff] += 1;
-      data[o + o0] += v0[i];
-      data[o + o1] += v1[i];
-      data[o + o2] += v2[i];
-      data[o + o3] += v3[i];
-    }
-  } else {
-    for (i = 0; i < n; ++i) {
-      o = groupIds[i] * stride;
-      data[o + o0] += v0[i];
-      data[o + o1] += v1[i];
-      data[o + o2] += v2[i];
-      data[o + o3] += v3[i];
-    }
-  }
-}
-
-function ao5All(data, stride, cOff, o0, o1, o2, o3, o4, groupIds, v0, v1, v2, v3, v4, n) {
-  var i, o;
-  if (cOff >= 0) {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = groupIds[i] * stride;
       data[o + cOff] += 1;
       data[o + o0] += v0[i];
       data[o + o1] += v1[i];
       data[o + o2] += v2[i];
       data[o + o3] += v3[i];
-      data[o + o4] += v4[i];
     }
   } else {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = groupIds[i] * stride;
+      data[o + o0] += v0[i];
+      data[o + o1] += v1[i];
+      data[o + o2] += v2[i];
+      data[o + o3] += v3[i];
+    }
+  }
+}
+
+function ao5Range(data, stride, cOff, o0, o1, o2, o3, o4, groupIds, v0, v1, v2, v3, v4, startRow, endRow) {
+  var i, o;
+  if (cOff >= 0) {
+    for (i = startRow; i < endRow; ++i) {
+      o = groupIds[i] * stride;
+      data[o + cOff] += 1;
       data[o + o0] += v0[i];
       data[o + o1] += v1[i];
       data[o + o2] += v2[i];
       data[o + o3] += v3[i];
       data[o + o4] += v4[i];
     }
+  } else {
+    for (i = startRow; i < endRow; ++i) {
+      o = groupIds[i] * stride;
+      data[o + o0] += v0[i];
+      data[o + o1] += v1[i];
+      data[o + o2] += v2[i];
+      data[o + o3] += v3[i];
+      data[o + o4] += v4[i];
+    }
   }
 }
 
-function ao6All(data, stride, cOff, o0, o1, o2, o3, o4, o5, groupIds, v0, v1, v2, v3, v4, v5, n) {
+function ao6Range(data, stride, cOff, o0, o1, o2, o3, o4, o5, groupIds, v0, v1, v2, v3, v4, v5, startRow, endRow) {
   var i, o;
-  for (i = 0; i < n; ++i) {
+  for (i = startRow; i < endRow; ++i) {
     o = groupIds[i] * stride;
     if (cOff >= 0) data[o + cOff] += 1;
     data[o + o0] += v0[i];
@@ -636,32 +694,32 @@ function ao6Idx(data, stride, cOff, o0, o1, o2, o3, o4, o5, groupIds, v0, v1, v2
 // Split-Dense interleaved AoS leaf kernels (ALL & INDEXED)
 // ============================================================================
 
-function sd1All(data, stride, cOff, o0, pSlots, sCodes, sStride, v0, n) {
+function sd1Range(data, stride, cOff, o0, pSlots, sCodes, sStride, v0, startRow, endRow) {
   var i, o;
   if (cOff >= 0) {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = (pSlots[i] * sStride + sCodes[i]) * stride;
       data[o + cOff] += 1;
       data[o + o0] += v0[i];
     }
   } else if (stride === 1 && o0 === 0) {
-    for (i = 0; i < n; ++i) data[pSlots[i] * sStride + sCodes[i]] += v0[i];
+    for (i = startRow; i < endRow; ++i) data[pSlots[i] * sStride + sCodes[i]] += v0[i];
   } else {
-    for (i = 0; i < n; ++i) data[(pSlots[i] * sStride + sCodes[i]) * stride + o0] += v0[i];
+    for (i = startRow; i < endRow; ++i) data[(pSlots[i] * sStride + sCodes[i]) * stride + o0] += v0[i];
   }
 }
 
-function sd2All(data, stride, cOff, o0, o1, pSlots, sCodes, sStride, v0, v1, n) {
+function sd2Range(data, stride, cOff, o0, o1, pSlots, sCodes, sStride, v0, v1, startRow, endRow) {
   var i, o;
   if (cOff >= 0) {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = (pSlots[i] * sStride + sCodes[i]) * stride;
       data[o + cOff] += 1;
       data[o + o0] += v0[i];
       data[o + o1] += v1[i];
     }
   } else {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = (pSlots[i] * sStride + sCodes[i]) * stride;
       data[o + o0] += v0[i];
       data[o + o1] += v1[i];
@@ -669,10 +727,10 @@ function sd2All(data, stride, cOff, o0, o1, pSlots, sCodes, sStride, v0, v1, n) 
   }
 }
 
-function sd3All(data, stride, cOff, o0, o1, o2, pSlots, sCodes, sStride, v0, v1, v2, n) {
+function sd3Range(data, stride, cOff, o0, o1, o2, pSlots, sCodes, sStride, v0, v1, v2, startRow, endRow) {
   var i, o;
   if (cOff >= 0) {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = (pSlots[i] * sStride + sCodes[i]) * stride;
       data[o + cOff] += 1;
       data[o + o0] += v0[i];
@@ -680,7 +738,7 @@ function sd3All(data, stride, cOff, o0, o1, o2, pSlots, sCodes, sStride, v0, v1,
       data[o + o2] += v2[i];
     }
   } else {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = (pSlots[i] * sStride + sCodes[i]) * stride;
       data[o + o0] += v0[i];
       data[o + o1] += v1[i];
@@ -689,10 +747,10 @@ function sd3All(data, stride, cOff, o0, o1, o2, pSlots, sCodes, sStride, v0, v1,
   }
 }
 
-function sd4All(data, stride, cOff, o0, o1, o2, o3, pSlots, sCodes, sStride, v0, v1, v2, v3, n) {
+function sd4Range(data, stride, cOff, o0, o1, o2, o3, pSlots, sCodes, sStride, v0, v1, v2, v3, startRow, endRow) {
   var i, o;
   if (cOff >= 0) {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = (pSlots[i] * sStride + sCodes[i]) * stride;
       data[o + cOff] += 1;
       data[o + o0] += v0[i];
@@ -701,7 +759,7 @@ function sd4All(data, stride, cOff, o0, o1, o2, o3, pSlots, sCodes, sStride, v0,
       data[o + o3] += v3[i];
     }
   } else {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = (pSlots[i] * sStride + sCodes[i]) * stride;
       data[o + o0] += v0[i];
       data[o + o1] += v1[i];
@@ -711,9 +769,9 @@ function sd4All(data, stride, cOff, o0, o1, o2, o3, pSlots, sCodes, sStride, v0,
   }
 }
 
-function sd5All(data, stride, cOff, o0, o1, o2, o3, o4, pSlots, sCodes, sStride, v0, v1, v2, v3, v4, n) {
+function sd5Range(data, stride, cOff, o0, o1, o2, o3, o4, pSlots, sCodes, sStride, v0, v1, v2, v3, v4, startRow, endRow) {
   var i, o;
-  for (i = 0; i < n; ++i) {
+  for (i = startRow; i < endRow; ++i) {
     o = (pSlots[i] * sStride + sCodes[i]) * stride;
     if (cOff >= 0) data[o + cOff] += 1;
     data[o + o0] += v0[i];
@@ -724,9 +782,9 @@ function sd5All(data, stride, cOff, o0, o1, o2, o3, o4, pSlots, sCodes, sStride,
   }
 }
 
-function sd6All(data, stride, cOff, o0, o1, o2, o3, o4, o5, pSlots, sCodes, sStride, v0, v1, v2, v3, v4, v5, n) {
+function sd6Range(data, stride, cOff, o0, o1, o2, o3, o4, o5, pSlots, sCodes, sStride, v0, v1, v2, v3, v4, v5, startRow, endRow) {
   var i, o;
-  for (i = 0; i < n; ++i) {
+  for (i = startRow; i < endRow; ++i) {
     o = (pSlots[i] * sStride + sCodes[i]) * stride;
     if (cOff >= 0) data[o + cOff] += 1;
     data[o + o0] += v0[i];
@@ -962,11 +1020,11 @@ function sd6Idx(data, stride, cOff, o0, o1, o2, o3, o4, o5, pSlots, sCodes, sStr
 // General NaN / >4-field / avgNonZero AoS fallbacks
 // ============================================================================
 
-function aoGeneralAll(data, stride, plan, getNumericColumn, groupIds, n) {
+function aoGeneralRange(data, stride, plan, getNumericColumn, groupIds, startRow, endRow) {
   var i, f, col, vals, hasNaN, off, avgOff, pOff, sOff, v, o;
   var cOff = plan.countOffset;
   if (cOff >= 0) {
-    for (i = 0; i < n; ++i) data[groupIds[i] * stride + cOff] += 1;
+    for (i = startRow; i < endRow; ++i) data[groupIds[i] * stride + cOff] += 1;
   }
   var sumFields = plan.sumFields;
   var sumFieldOffs = plan.sumFieldOffs;
@@ -979,13 +1037,13 @@ function aoGeneralAll(data, stride, plan, getNumericColumn, groupIds, n) {
     avgOff = sumFieldAvgOffs[f];
     if (avgOff >= 0) {
       if (!hasNaN) {
-        for (i = 0; i < n; ++i) {
+        for (i = startRow; i < endRow; ++i) {
           o = groupIds[i] * stride;
           data[o + off] += vals[i];
           data[o + avgOff] += 1;
         }
       } else {
-        for (i = 0; i < n; ++i) {
+        for (i = startRow; i < endRow; ++i) {
           v = vals[i];
           if (v === v) {
             o = groupIds[i] * stride;
@@ -995,9 +1053,9 @@ function aoGeneralAll(data, stride, plan, getNumericColumn, groupIds, n) {
         }
       }
     } else if (!hasNaN) {
-      for (i = 0; i < n; ++i) data[groupIds[i] * stride + off] += vals[i];
+      for (i = startRow; i < endRow; ++i) data[groupIds[i] * stride + off] += vals[i];
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v = vals[i];
         if (v === v) data[groupIds[i] * stride + off] += v;
       }
@@ -1013,7 +1071,7 @@ function aoGeneralAll(data, stride, plan, getNumericColumn, groupIds, n) {
     pOff = avgNzPrimOffs[f];
     sOff = avgNzSecOffs[f];
     if (!hasNaN) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v = vals[i];
         if (v !== 0) {
           o = groupIds[i] * stride;
@@ -1022,7 +1080,7 @@ function aoGeneralAll(data, stride, plan, getNumericColumn, groupIds, n) {
         }
       }
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v = vals[i];
         if (v === v && v !== 0) {
           o = groupIds[i] * stride;
@@ -1115,11 +1173,11 @@ function aoGeneralIdx(data, stride, plan, getNumericColumn, groupIds, rowIndexes
   }
 }
 
-function sdGeneralAll(data, stride, plan, getNumericColumn, pSlots, sCodes, sStride, n) {
+function sdGeneralRange(data, stride, plan, getNumericColumn, pSlots, sCodes, sStride, startRow, endRow) {
   var i, f, col, vals, hasNaN, off, avgOff, pOff, sOff, v, o;
   var cOff = plan.countOffset;
   if (cOff >= 0) {
-    for (i = 0; i < n; ++i) data[(pSlots[i] * sStride + sCodes[i]) * stride + cOff] += 1;
+    for (i = startRow; i < endRow; ++i) data[(pSlots[i] * sStride + sCodes[i]) * stride + cOff] += 1;
   }
   var sumFields = plan.sumFields;
   var sumFieldOffs = plan.sumFieldOffs;
@@ -1132,13 +1190,13 @@ function sdGeneralAll(data, stride, plan, getNumericColumn, pSlots, sCodes, sStr
     avgOff = sumFieldAvgOffs[f];
     if (avgOff >= 0) {
       if (!hasNaN) {
-        for (i = 0; i < n; ++i) {
+        for (i = startRow; i < endRow; ++i) {
           o = (pSlots[i] * sStride + sCodes[i]) * stride;
           data[o + off] += vals[i];
           data[o + avgOff] += 1;
         }
       } else {
-        for (i = 0; i < n; ++i) {
+        for (i = startRow; i < endRow; ++i) {
           v = vals[i];
           if (v === v) {
             o = (pSlots[i] * sStride + sCodes[i]) * stride;
@@ -1148,9 +1206,9 @@ function sdGeneralAll(data, stride, plan, getNumericColumn, pSlots, sCodes, sStr
         }
       }
     } else if (!hasNaN) {
-      for (i = 0; i < n; ++i) data[(pSlots[i] * sStride + sCodes[i]) * stride + off] += vals[i];
+      for (i = startRow; i < endRow; ++i) data[(pSlots[i] * sStride + sCodes[i]) * stride + off] += vals[i];
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v = vals[i];
         if (v === v) data[(pSlots[i] * sStride + sCodes[i]) * stride + off] += v;
       }
@@ -1166,7 +1224,7 @@ function sdGeneralAll(data, stride, plan, getNumericColumn, pSlots, sCodes, sStr
     pOff = avgNzPrimOffs[f];
     sOff = avgNzSecOffs[f];
     if (!hasNaN) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v = vals[i];
         if (v !== 0) {
           o = (pSlots[i] * sStride + sCodes[i]) * stride;
@@ -1175,7 +1233,7 @@ function sdGeneralAll(data, stride, plan, getNumericColumn, pSlots, sCodes, sStr
         }
       }
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v = vals[i];
         if (v === v && v !== 0) {
           o = (pSlots[i] * sStride + sCodes[i]) * stride;
@@ -1288,21 +1346,21 @@ function resolveFastColumns(plan, getNumericColumn) {
   return cols;
 }
 
-function coAll0(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, n) {
-  for (var i = 0; i < n; ++i) {
+function coRange0(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, startRow, endRow) {
+  for (var i = startRow; i < endRow; ++i) {
     d0[s0[i] * stride + cOff] += 1;
     if (count > 1) d1[s1[i] * stride + cOff] += 1;
     if (count > 2) d2[s2[i] * stride + cOff] += 1;
     if (count > 3) d3[s3[i] * stride + cOff] += 1;
     if (count > 4) d4[s4[i] * stride + cOff] += 1;
   }
-  if (kpiData) kpiData[cOff] += n;
+  if (kpiData) kpiData[cOff] += (endRow - startRow);
 }
 
-function coAll1(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, o0, col0, n) {
+function coRange1(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, o0, col0, startRow, endRow) {
   var i, o, v0, k0 = 0;
   if (cOff >= 0) {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       v0 = col0[i]; k0 += v0;
       o = s0[i] * stride; d0[o + cOff] += 1; d0[o + o0] += v0;
       if (count > 1) { o = s1[i] * stride; d1[o + cOff] += 1; d1[o + o0] += v0; }
@@ -1310,9 +1368,9 @@ function coAll1(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, 
       if (count > 3) { o = s3[i] * stride; d3[o + cOff] += 1; d3[o + o0] += v0; }
       if (count > 4) { o = s4[i] * stride; d4[o + cOff] += 1; d4[o + o0] += v0; }
     }
-    if (kpiData) { kpiData[cOff] += n; kpiData[o0] += k0; }
+    if (kpiData) { kpiData[cOff] += (endRow - startRow); kpiData[o0] += k0; }
   } else if (stride === 1 && o0 === 0) {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       v0 = col0[i]; k0 += v0;
       d0[s0[i]] += v0;
       if (count > 1) d1[s1[i]] += v0;
@@ -1322,7 +1380,7 @@ function coAll1(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, 
     }
     if (kpiData) kpiData[0] += k0;
   } else {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       v0 = col0[i]; k0 += v0;
       d0[s0[i] * stride + o0] += v0;
       if (count > 1) d1[s1[i] * stride + o0] += v0;
@@ -1334,9 +1392,9 @@ function coAll1(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, 
   }
 }
 
-function coAll2(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, p0, p1, a0, a1, n) {
+function coRange2(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, p0, p1, a0, a1, startRow, endRow) {
   var i, o, v0, v1, k0 = 0, k1 = 0, hasC = cOff >= 0;
-  for (i = 0; i < n; ++i) {
+  for (i = startRow; i < endRow; ++i) {
     v0 = a0[i]; v1 = a1[i]; k0 += v0; k1 += v1;
     o = s0[i] * stride; if (hasC) d0[o + cOff] += 1; d0[o + p0] += v0; d0[o + p1] += v1;
     if (count > 1) { o = s1[i] * stride; if (hasC) d1[o + cOff] += 1; d1[o + p0] += v0; d1[o + p1] += v1; }
@@ -1344,12 +1402,12 @@ function coAll2(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, 
     if (count > 3) { o = s3[i] * stride; if (hasC) d3[o + cOff] += 1; d3[o + p0] += v0; d3[o + p1] += v1; }
     if (count > 4) { o = s4[i] * stride; if (hasC) d4[o + cOff] += 1; d4[o + p0] += v0; d4[o + p1] += v1; }
   }
-  if (kpiData) { if (hasC) kpiData[cOff] += n; kpiData[p0] += k0; kpiData[p1] += k1; }
+  if (kpiData) { if (hasC) kpiData[cOff] += (endRow - startRow); kpiData[p0] += k0; kpiData[p1] += k1; }
 }
 
-function coAll3(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, q0, q1, q2, b0, b1, b2, n) {
+function coRange3(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, q0, q1, q2, b0, b1, b2, startRow, endRow) {
   var i, o, v0, v1, v2, k0 = 0, k1 = 0, k2 = 0, hasC = cOff >= 0;
-  for (i = 0; i < n; ++i) {
+  for (i = startRow; i < endRow; ++i) {
     v0 = b0[i]; v1 = b1[i]; v2 = b2[i]; k0 += v0; k1 += v1; k2 += v2;
     o = s0[i] * stride; if (hasC) d0[o + cOff] += 1; d0[o + q0] += v0; d0[o + q1] += v1; d0[o + q2] += v2;
     if (count > 1) { o = s1[i] * stride; if (hasC) d1[o + cOff] += 1; d1[o + q0] += v0; d1[o + q1] += v1; d1[o + q2] += v2; }
@@ -1357,13 +1415,13 @@ function coAll3(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, 
     if (count > 3) { o = s3[i] * stride; if (hasC) d3[o + cOff] += 1; d3[o + q0] += v0; d3[o + q1] += v1; d3[o + q2] += v2; }
     if (count > 4) { o = s4[i] * stride; if (hasC) d4[o + cOff] += 1; d4[o + q0] += v0; d4[o + q1] += v1; d4[o + q2] += v2; }
   }
-  if (kpiData) { if (hasC) kpiData[cOff] += n; kpiData[q0] += k0; kpiData[q1] += k1; kpiData[q2] += k2; }
+  if (kpiData) { if (hasC) kpiData[cOff] += (endRow - startRow); kpiData[q0] += k0; kpiData[q1] += k1; kpiData[q2] += k2; }
 }
 
-function coAll4(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, r0, r1, r2, r3, c0, c1, c2, c3, n) {
+function coRange4(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, r0, r1, r2, r3, c0, c1, c2, c3, startRow, endRow) {
   var i, o, v0, v1, v2, v3, k0 = 0, k1 = 0, k2 = 0, k3 = 0, hasC = cOff >= 0;
   if (hasC && count === 5) {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       v0 = c0[i]; v1 = c1[i]; v2 = c2[i]; v3 = c3[i];
       k0 += v0; k1 += v1; k2 += v2; k3 += v3;
       o = s0[i] * stride; d0[o + cOff] += 1; d0[o + r0] += v0; d0[o + r1] += v1; d0[o + r2] += v2; d0[o + r3] += v3;
@@ -1373,7 +1431,7 @@ function coAll4(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, 
       o = s4[i] * stride; d4[o + cOff] += 1; d4[o + r0] += v0; d4[o + r1] += v1; d4[o + r2] += v2; d4[o + r3] += v3;
     }
   } else {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       v0 = c0[i]; v1 = c1[i]; v2 = c2[i]; v3 = c3[i];
       k0 += v0; k1 += v1; k2 += v2; k3 += v3;
       o = s0[i] * stride; if (hasC) d0[o + cOff] += 1; d0[o + r0] += v0; d0[o + r1] += v1; d0[o + r2] += v2; d0[o + r3] += v3;
@@ -1383,13 +1441,13 @@ function coAll4(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, 
       if (count > 4) { o = s4[i] * stride; if (hasC) d4[o + cOff] += 1; d4[o + r0] += v0; d4[o + r1] += v1; d4[o + r2] += v2; d4[o + r3] += v3; }
     }
   }
-  if (kpiData) { if (hasC) kpiData[cOff] += n; kpiData[r0] += k0; kpiData[r1] += k1; kpiData[r2] += k2; kpiData[r3] += k3; }
+  if (kpiData) { if (hasC) kpiData[cOff] += (endRow - startRow); kpiData[r0] += k0; kpiData[r1] += k1; kpiData[r2] += k2; kpiData[r3] += k3; }
 }
 
-function coAll5(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, t0, t1, t2, t3, t4, e0, e1, e2, e3, e4, n) {
+function coRange5(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, t0, t1, t2, t3, t4, e0, e1, e2, e3, e4, startRow, endRow) {
   var i, o, v0, v1, v2, v3, v4, k0 = 0, k1 = 0, k2 = 0, k3 = 0, k4 = 0, hasC = cOff >= 0;
   if (hasC && count === 5) {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       v0 = e0[i]; v1 = e1[i]; v2 = e2[i]; v3 = e3[i]; v4 = e4[i];
       k0 += v0; k1 += v1; k2 += v2; k3 += v3; k4 += v4;
       o = s0[i] * stride; d0[o + cOff] += 1; d0[o + t0] += v0; d0[o + t1] += v1; d0[o + t2] += v2; d0[o + t3] += v3; d0[o + t4] += v4;
@@ -1399,7 +1457,7 @@ function coAll5(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, 
       o = s4[i] * stride; d4[o + cOff] += 1; d4[o + t0] += v0; d4[o + t1] += v1; d4[o + t2] += v2; d4[o + t3] += v3; d4[o + t4] += v4;
     }
   } else {
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       v0 = e0[i]; v1 = e1[i]; v2 = e2[i]; v3 = e3[i]; v4 = e4[i];
       k0 += v0; k1 += v1; k2 += v2; k3 += v3; k4 += v4;
       o = s0[i] * stride; if (hasC) d0[o + cOff] += 1; d0[o + t0] += v0; d0[o + t1] += v1; d0[o + t2] += v2; d0[o + t3] += v3; d0[o + t4] += v4;
@@ -1409,12 +1467,12 @@ function coAll5(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, 
       if (count > 4) { o = s4[i] * stride; if (hasC) d4[o + cOff] += 1; d4[o + t0] += v0; d4[o + t1] += v1; d4[o + t2] += v2; d4[o + t3] += v3; d4[o + t4] += v4; }
     }
   }
-  if (kpiData) { if (hasC) kpiData[cOff] += n; kpiData[t0] += k0; kpiData[t1] += k1; kpiData[t2] += k2; kpiData[t3] += k3; kpiData[t4] += k4; }
+  if (kpiData) { if (hasC) kpiData[cOff] += (endRow - startRow); kpiData[t0] += k0; kpiData[t1] += k1; kpiData[t2] += k2; kpiData[t3] += k3; kpiData[t4] += k4; }
 }
 
-function coAll6(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, t0, t1, t2, t3, t4, t5, e0, e1, e2, e3, e4, e5, n) {
+function coRange6(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, t0, t1, t2, t3, t4, t5, e0, e1, e2, e3, e4, e5, startRow, endRow) {
   var i, o, v0, v1, v2, v3, v4, v5, k0 = 0, k1 = 0, k2 = 0, k3 = 0, k4 = 0, k5 = 0, hasC = cOff >= 0;
-  for (i = 0; i < n; ++i) {
+  for (i = startRow; i < endRow; ++i) {
     v0 = e0[i]; v1 = e1[i]; v2 = e2[i]; v3 = e3[i]; v4 = e4[i]; v5 = e5[i];
     k0 += v0; k1 += v1; k2 += v2; k3 += v3; k4 += v4; k5 += v5;
     o = s0[i] * stride; if (hasC) d0[o + cOff] += 1; d0[o + t0] += v0; d0[o + t1] += v1; d0[o + t2] += v2; d0[o + t3] += v3; d0[o + t4] += v4; d0[o + t5] += v5;
@@ -1423,10 +1481,10 @@ function coAll6(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, 
     if (count > 3) { o = s3[i] * stride; if (hasC) d3[o + cOff] += 1; d3[o + t0] += v0; d3[o + t1] += v1; d3[o + t2] += v2; d3[o + t3] += v3; d3[o + t4] += v4; d3[o + t5] += v5; }
     if (count > 4) { o = s4[i] * stride; if (hasC) d4[o + cOff] += 1; d4[o + t0] += v0; d4[o + t1] += v1; d4[o + t2] += v2; d4[o + t3] += v3; d4[o + t4] += v4; d4[o + t5] += v5; }
   }
-  if (kpiData) { if (hasC) kpiData[cOff] += n; kpiData[t0] += k0; kpiData[t1] += k1; kpiData[t2] += k2; kpiData[t3] += k3; kpiData[t4] += k4; kpiData[t5] += k5; }
+  if (kpiData) { if (hasC) kpiData[cOff] += (endRow - startRow); kpiData[t0] += k0; kpiData[t1] += k1; kpiData[t2] += k2; kpiData[t3] += k3; kpiData[t4] += k4; kpiData[t5] += k5; }
 }
 
-function coScanRunAll(targets, start, count, kpiData, stride, cOff, offs, cols, n) {
+function coScanRunRange(targets, start, count, kpiData, stride, cOff, offs, cols, startRow, endRow) {
   var fLen = cols.length;
   var d0 = targets[start].buffers.data, s0 = targets[start].slotArr;
   var d1 = count > 1 ? targets[start + 1].buffers.data : null, s1 = count > 1 ? targets[start + 1].slotArr : null;
@@ -1435,19 +1493,19 @@ function coScanRunAll(targets, start, count, kpiData, stride, cOff, offs, cols, 
   var d4 = count > 4 ? targets[start + 4].buffers.data : null, s4 = count > 4 ? targets[start + 4].slotArr : null;
 
   if (fLen === 0 && cOff >= 0) {
-    coAll0(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, n);
+    coRange0(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, startRow, endRow);
   } else if (fLen === 1) {
-    coAll1(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], cols[0], n);
+    coRange1(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], cols[0], startRow, endRow);
   } else if (fLen === 2) {
-    coAll2(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], cols[0], cols[1], n);
+    coRange2(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], cols[0], cols[1], startRow, endRow);
   } else if (fLen === 3) {
-    coAll3(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], cols[0], cols[1], cols[2], n);
+    coRange3(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], cols[0], cols[1], cols[2], startRow, endRow);
   } else if (fLen === 4) {
-    coAll4(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], offs[3], cols[0], cols[1], cols[2], cols[3], n);
+    coRange4(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], offs[3], cols[0], cols[1], cols[2], cols[3], startRow, endRow);
   } else if (fLen === 5) {
-    coAll5(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], cols[0], cols[1], cols[2], cols[3], cols[4], n);
+    coRange5(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], cols[0], cols[1], cols[2], cols[3], cols[4], startRow, endRow);
   } else if (fLen === 6) {
-    coAll6(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], offs[5], cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], n);
+    coRange6(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], offs[5], cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], startRow, endRow);
   }
 }
 
@@ -1714,29 +1772,109 @@ function coScanRunIdx(targets, start, count, kpiData, stride, cOff, offs, cols, 
   }
 }
 
-export function reduceMultiGroupsAll(targets, kpiBuffers, plan, getNumericColumn, n) {
-  var cols = resolveFastColumns(plan, getNumericColumn);
-  var i;
-  if (!cols) {
-    for (i = 0; i < targets.length; ++i) {
-      reduceGroupedAll(targets[i].buffers, plan, getNumericColumn, targets[i].slotArr, n, targets[i].slotCount);
-    }
-    if (kpiBuffers) {
-      reduceScalarAll(kpiBuffers, plan, getNumericColumn, n);
-    }
-    return;
+var _wasmColPtrs = [0, 0, 0, 0, 0, 0];
+var _wasmDPtrs = [0, 0, 0, 0, 0];
+var _wasmSPtrs = [0, 0, 0, 0, 0];
+
+function prefetchPlanColumns(plan, getNumericColumn) {
+  var i, sf = plan.sumFields, nz = plan.avgNzFields;
+  for (i = 0; i < sf.length; ++i) getNumericColumn(sf[i]);
+  for (i = 0; i < nz.length; ++i) getNumericColumn(nz[i]);
+}
+
+function liveU32(arr, handleOrCache) {
+  if (!handleOrCache) return arr;
+  if (handleOrCache._wasmHandle && handleOrCache._wasmHandle.alive) return handleOrCache._wasmHandle.view;
+  if (handleOrCache.alive && handleOrCache.view) return handleOrCache.view;
+  return arr;
+}
+
+function resolveWasmColPtrs(plan, getNumericColumn, wasmEngine) {
+  if (plan.avgNzFields.length > 0 || plan.sumFields.length > 6) return -1;
+  var sumFields = plan.sumFields;
+  var fLen = sumFields.length;
+  for (var i = 0; i < fLen; ++i) {
+    var col = getNumericColumn(sumFields[i]);
+    if (!col || col.hasNaN) return -1;
+    var p = wasmEngine.ensureF64Ptr(col, col.length);
+    if (p < 0) return -1;
+    _wasmColPtrs[i] = p;
   }
+  return fLen;
+}
+
+export function reduceMultiGroupsRange(targets, kpiBuffers, plan, getNumericColumn, startRow, endRow, wasmEngine) {
+  if (endRow <= startRow) return;
+  var i, total = targets.length;
   var stride = plan.stride;
   var cOff = plan.fastCountOff;
   var offs = plan.sumFieldOffs;
   var extra = plan.extraAvgOffs;
+
+  if (wasmEngine) {
+    var wFLen = resolveWasmColPtrs(plan, getNumericColumn, wasmEngine);
+    if (wFLen >= 0) {
+      var allWasm = !kpiBuffers || (kpiBuffers._wasmHandle && kpiBuffers._wasmHandle.alive);
+      var allSPtrs = allWasm ? new Array(total) : null;
+      for (i = 0; allWasm && i < total; ++i) {
+        var t = targets[i];
+        if (!t.buffers || !t.buffers._wasmHandle || !t.buffers._wasmHandle.alive) {
+          allWasm = false;
+          break;
+        }
+        var sp = wasmEngine.ensureU32Ptr(t.slotArr, endRow, t.slotCache);
+        if (sp < 0) {
+          allWasm = false;
+          break;
+        }
+        allSPtrs[i] = sp;
+      }
+      if (allWasm) {
+        var kpiPtr = kpiBuffers ? kpiBuffers._wasmHandle.ptr : 0;
+        var wPos = 0;
+        while (wPos < total) {
+          var wChunk = total - wPos;
+          if (wChunk > 5) wChunk = 5;
+          for (var wc = 0; wc < wChunk; ++wc) {
+            _wasmDPtrs[wc] = targets[wPos + wc].buffers._wasmHandle.ptr;
+            _wasmSPtrs[wc] = allSPtrs[wPos + wc];
+          }
+          wasmEngine.coScanRange(_wasmDPtrs, _wasmSPtrs, wChunk, wPos === 0 ? kpiPtr : 0, stride, cOff, offs, _wasmColPtrs, wFLen, startRow, endRow);
+          wPos += wChunk;
+        }
+        if (extra.length > 0) {
+          for (i = 0; i < total; ++i) {
+            mirrorExtraAvgCounts(targets[i].buffers.data, stride, targets[i].slotCount, cOff, extra);
+          }
+          if (kpiBuffers) {
+            mirrorExtraAvgCounts(kpiBuffers.data, stride, 1, cOff, extra);
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  prefetchPlanColumns(plan, getNumericColumn);
+  for (i = 0; i < total; ++i) {
+    targets[i].slotArr = liveU32(targets[i].slotArr, targets[i].slotCache);
+  }
+  var cols = resolveFastColumns(plan, getNumericColumn);
+  if (!cols) {
+    for (i = 0; i < total; ++i) {
+      reduceGroupedRange(targets[i].buffers, plan, getNumericColumn, targets[i].slotArr, startRow, endRow, targets[i].slotCount, wasmEngine, targets[i].slotCache);
+    }
+    if (kpiBuffers) {
+      reduceScalarRange(kpiBuffers, plan, getNumericColumn, startRow, endRow, wasmEngine);
+    }
+    return;
+  }
   var kpiData = kpiBuffers ? kpiBuffers.data : null;
   var pos = 0;
-  var total = targets.length;
   while (pos < total) {
     var chunk = total - pos;
     if (chunk > 5) chunk = 5;
-    coScanRunAll(targets, pos, chunk, pos === 0 ? kpiData : null, stride, cOff, offs, cols, n);
+    coScanRunRange(targets, pos, chunk, pos === 0 ? kpiData : null, stride, cOff, offs, cols, startRow, endRow);
     pos += chunk;
   }
   if (extra.length > 0) {
@@ -1749,27 +1887,81 @@ export function reduceMultiGroupsAll(targets, kpiBuffers, plan, getNumericColumn
   }
 }
 
-export function reduceMultiGroupsIndexed(targets, kpiBuffers, plan, getNumericColumn, rowIndexes, rowCount, delta) {
+export function reduceMultiGroupsAll(targets, kpiBuffers, plan, getNumericColumn, n, wasmEngine) {
+  reduceMultiGroupsRange(targets, kpiBuffers, plan, getNumericColumn, 0, n, wasmEngine);
+}
+
+export function reduceMultiGroupsIndexed(targets, kpiBuffers, plan, getNumericColumn, rowIndexes, rowCount, delta, wasmEngine, rowIndexesHandle) {
   if (!rowCount) return;
-  var cols = resolveFastColumns(plan, getNumericColumn);
-  var i;
-  if (!cols) {
-    for (i = 0; i < targets.length; ++i) {
-      reduceGroupedIndexed(targets[i].buffers, plan, getNumericColumn, targets[i].slotArr, rowIndexes, rowCount, delta, targets[i].slotCount);
-    }
-    if (kpiBuffers) {
-      reduceScalarIndexed(kpiBuffers, plan, getNumericColumn, rowIndexes, rowCount, delta);
-    }
-    return;
-  }
+  var i, total = targets.length;
   var stride = plan.stride;
   var cOff = plan.fastCountOff;
   var offs = plan.sumFieldOffs;
   var extra = plan.extraAvgOffs;
   var add = delta > 0;
+
+  if (wasmEngine && rowIndexesHandle && rowIndexesHandle.alive) {
+    var wFLen = resolveWasmColPtrs(plan, getNumericColumn, wasmEngine);
+    if (wFLen >= 0) {
+      var allWasm = !kpiBuffers || (kpiBuffers._wasmHandle && kpiBuffers._wasmHandle.alive);
+      var allSPtrs = allWasm ? new Array(total) : null;
+      for (i = 0; allWasm && i < total; ++i) {
+        var t = targets[i];
+        if (!t.buffers || !t.buffers._wasmHandle || !t.buffers._wasmHandle.alive) {
+          allWasm = false;
+          break;
+        }
+        var sp = wasmEngine.ensureU32Ptr(t.slotArr, t.slotLen || t.slotArr.length, t.slotCache);
+        if (sp < 0) {
+          allWasm = false;
+          break;
+        }
+        allSPtrs[i] = sp;
+      }
+      if (allWasm) {
+        var kpiPtr = kpiBuffers ? kpiBuffers._wasmHandle.ptr : 0;
+        var idxPtr = rowIndexesHandle.ptr;
+        var wPos = 0;
+        while (wPos < total) {
+          var wChunk = total - wPos;
+          if (wChunk > 5) wChunk = 5;
+          for (var wc = 0; wc < wChunk; ++wc) {
+            _wasmDPtrs[wc] = targets[wPos + wc].buffers._wasmHandle.ptr;
+            _wasmSPtrs[wc] = allSPtrs[wPos + wc];
+          }
+          wasmEngine.coScanIdx(_wasmDPtrs, _wasmSPtrs, wChunk, wPos === 0 ? kpiPtr : 0, stride, cOff, offs, _wasmColPtrs, wFLen, idxPtr, rowCount, add);
+          wPos += wChunk;
+        }
+        if (extra.length > 0) {
+          for (i = 0; i < total; ++i) {
+            mirrorExtraAvgCounts(targets[i].buffers.data, stride, targets[i].slotCount, cOff, extra);
+          }
+          if (kpiBuffers) {
+            mirrorExtraAvgCounts(kpiBuffers.data, stride, 1, cOff, extra);
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  prefetchPlanColumns(plan, getNumericColumn);
+  rowIndexes = liveU32(rowIndexes, rowIndexesHandle);
+  for (i = 0; i < total; ++i) {
+    targets[i].slotArr = liveU32(targets[i].slotArr, targets[i].slotCache);
+  }
+  var cols = resolveFastColumns(plan, getNumericColumn);
+  if (!cols) {
+    for (i = 0; i < total; ++i) {
+      reduceGroupedIndexed(targets[i].buffers, plan, getNumericColumn, targets[i].slotArr, rowIndexes, rowCount, delta, targets[i].slotCount, wasmEngine, rowIndexesHandle, targets[i].slotCache);
+    }
+    if (kpiBuffers) {
+      reduceScalarIndexed(kpiBuffers, plan, getNumericColumn, rowIndexes, rowCount, delta, rowIndexesHandle);
+    }
+    return;
+  }
   var kpiData = kpiBuffers ? kpiBuffers.data : null;
   var pos = 0;
-  var total = targets.length;
   while (pos < total) {
     var chunk = total - pos;
     if (chunk > 5) chunk = 5;
@@ -1790,43 +1982,83 @@ export function reduceMultiGroupsIndexed(targets, kpiBuffers, plan, getNumericCo
 // Public single-group & scalar dispatchers
 // ============================================================================
 
-export function reduceGroupedAll(buffers, plan, getNumericColumn, groupIds, n, slotCount) {
-  if (!n) return;
-  var data = buffers.data;
+export function reduceGroupedRange(buffers, plan, getNumericColumn, groupIds, startRow, endRow, slotCount, wasmEngine, slotCache) {
+  if (endRow <= startRow) return;
   var stride = plan.stride;
+  if (wasmEngine && buffers._wasmHandle && buffers._wasmHandle.alive) {
+    var wFLen = resolveWasmColPtrs(plan, getNumericColumn, wasmEngine);
+    if (wFLen >= 0) {
+      var sPtr = wasmEngine.ensureU32Ptr(liveU32(groupIds, slotCache), endRow, slotCache);
+      if (sPtr >= 0) {
+        _wasmDPtrs[0] = buffers._wasmHandle.ptr;
+        _wasmSPtrs[0] = sPtr;
+        wasmEngine.coScanRange(_wasmDPtrs, _wasmSPtrs, 1, 0, stride, plan.fastCountOff, plan.sumFieldOffs, _wasmColPtrs, wFLen, startRow, endRow);
+        if (plan.extraAvgOffs.length > 0) {
+          mirrorExtraAvgCounts(buffers.data, stride, slotCount, plan.fastCountOff, plan.extraAvgOffs);
+        }
+        return;
+      }
+    }
+  }
+  prefetchPlanColumns(plan, getNumericColumn);
+  var data = buffers.data;
+  groupIds = liveU32(groupIds, slotCache);
   var cols = resolveFastColumns(plan, getNumericColumn);
   if (cols) {
     var cOff = plan.fastCountOff;
     var offs = plan.sumFieldOffs;
     var fLen = cols.length;
     if (fLen === 0 && cOff >= 0) {
-      aoCountAll(data, stride, cOff, groupIds, n);
+      aoCountRange(data, stride, cOff, groupIds, startRow, endRow);
     } else if (fLen === 1) {
-      ao1All(data, stride, cOff, offs[0], groupIds, cols[0], n);
+      ao1Range(data, stride, cOff, offs[0], groupIds, cols[0], startRow, endRow);
     } else if (fLen === 2) {
-      ao2All(data, stride, cOff, offs[0], offs[1], groupIds, cols[0], cols[1], n);
+      ao2Range(data, stride, cOff, offs[0], offs[1], groupIds, cols[0], cols[1], startRow, endRow);
     } else if (fLen === 3) {
-      ao3All(data, stride, cOff, offs[0], offs[1], offs[2], groupIds, cols[0], cols[1], cols[2], n);
+      ao3Range(data, stride, cOff, offs[0], offs[1], offs[2], groupIds, cols[0], cols[1], cols[2], startRow, endRow);
     } else if (fLen === 4) {
-      ao4All(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], groupIds, cols[0], cols[1], cols[2], cols[3], n);
+      ao4Range(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], groupIds, cols[0], cols[1], cols[2], cols[3], startRow, endRow);
     } else if (fLen === 5) {
-      ao5All(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], groupIds, cols[0], cols[1], cols[2], cols[3], cols[4], n);
+      ao5Range(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], groupIds, cols[0], cols[1], cols[2], cols[3], cols[4], startRow, endRow);
     } else if (fLen === 6) {
-      ao6All(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], offs[5], groupIds, cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], n);
+      ao6Range(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], offs[5], groupIds, cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], startRow, endRow);
     }
     if (plan.extraAvgOffs.length > 0) {
       mirrorExtraAvgCounts(data, stride, slotCount, cOff, plan.extraAvgOffs);
     }
     return;
   }
-  aoGeneralAll(data, stride, plan, getNumericColumn, groupIds, n);
+  aoGeneralRange(data, stride, plan, getNumericColumn, groupIds, startRow, endRow);
 }
 
-export function reduceGroupedIndexed(buffers, plan, getNumericColumn, groupIds, rowIndexes, rowCount, delta, slotCount) {
+export function reduceGroupedAll(buffers, plan, getNumericColumn, groupIds, n, slotCount, wasmEngine, slotCache) {
+  reduceGroupedRange(buffers, plan, getNumericColumn, groupIds, 0, n, slotCount, wasmEngine, slotCache);
+}
+
+export function reduceGroupedIndexed(buffers, plan, getNumericColumn, groupIds, rowIndexes, rowCount, delta, slotCount, wasmEngine, rowIndexesHandle, slotCache, slotLen) {
   if (!rowCount) return;
-  var data = buffers.data;
   var stride = plan.stride;
   var add = delta > 0;
+  if (wasmEngine && buffers._wasmHandle && buffers._wasmHandle.alive && rowIndexesHandle && rowIndexesHandle.alive) {
+    var wFLen = resolveWasmColPtrs(plan, getNumericColumn, wasmEngine);
+    if (wFLen >= 0) {
+      var sPtr = wasmEngine.ensureU32Ptr(liveU32(groupIds, slotCache), slotLen || groupIds.length, slotCache);
+      if (sPtr >= 0) {
+        _wasmDPtrs[0] = buffers._wasmHandle.ptr;
+        _wasmSPtrs[0] = sPtr;
+        wasmEngine.coScanIdx(_wasmDPtrs, _wasmSPtrs, 1, 0, stride, plan.fastCountOff, plan.sumFieldOffs, _wasmColPtrs, wFLen, rowIndexesHandle.ptr, rowCount, add);
+        if (plan.extraAvgOffs.length > 0) {
+          var wCapSlots = slotCount > 0 ? slotCount : buffers.capacity;
+          mirrorExtraAvgCounts(buffers.data, stride, wCapSlots, plan.fastCountOff, plan.extraAvgOffs);
+        }
+        return;
+      }
+    }
+  }
+  prefetchPlanColumns(plan, getNumericColumn);
+  var data = buffers.data;
+  groupIds = liveU32(groupIds, slotCache);
+  rowIndexes = liveU32(rowIndexes, rowIndexesHandle);
   var cols = resolveFastColumns(plan, getNumericColumn);
   if (cols) {
     var cOff = plan.fastCountOff;
@@ -1856,43 +2088,86 @@ export function reduceGroupedIndexed(buffers, plan, getNumericColumn, groupIds, 
   aoGeneralIdx(data, stride, plan, getNumericColumn, groupIds, rowIndexes, rowCount, add);
 }
 
-export function reduceSplitDenseAll(buffers, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, n, totalSlots) {
-  if (!n || !splitStride) return;
-  var data = buffers.data;
+export function reduceSplitDenseRange(buffers, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, startRow, endRow, totalSlots, wasmEngine, slotCache, splitCache) {
+  if (endRow <= startRow || !splitStride) return;
   var stride = plan.stride;
+  if (wasmEngine && buffers._wasmHandle && buffers._wasmHandle.alive) {
+    var wFLen = resolveWasmColPtrs(plan, getNumericColumn, wasmEngine);
+    if (wFLen >= 0) {
+      var pPtr = wasmEngine.ensureU32Ptr(liveU32(primarySlotArr, slotCache), endRow, slotCache);
+      var sPtr = pPtr >= 0 ? wasmEngine.ensureU32Ptr(liveU32(splitCodes, splitCache), endRow, splitCache) : -1;
+      if (pPtr >= 0 && sPtr >= 0) {
+        wasmEngine.sdScanRange(buffers._wasmHandle.ptr, pPtr, sPtr, splitStride, stride, plan.fastCountOff, plan.sumFieldOffs, _wasmColPtrs, wFLen, startRow, endRow);
+        if (plan.extraAvgOffs.length > 0) {
+          mirrorExtraAvgCounts(buffers.data, stride, totalSlots, plan.fastCountOff, plan.extraAvgOffs);
+        }
+        return;
+      }
+    }
+  }
+  prefetchPlanColumns(plan, getNumericColumn);
+  var data = buffers.data;
+  primarySlotArr = liveU32(primarySlotArr, slotCache);
+  splitCodes = liveU32(splitCodes, splitCache);
   var cols = resolveFastColumns(plan, getNumericColumn);
   if (cols) {
     var cOff = plan.fastCountOff;
     var offs = plan.sumFieldOffs;
     var fLen = cols.length;
     if (fLen === 0 && cOff >= 0) {
-      for (var i = 0; i < n; ++i) data[(primarySlotArr[i] * splitStride + splitCodes[i]) * stride + cOff] += 1;
+      for (var i = startRow; i < endRow; ++i) data[(primarySlotArr[i] * splitStride + splitCodes[i]) * stride + cOff] += 1;
     } else if (fLen === 1) {
-      sd1All(data, stride, cOff, offs[0], primarySlotArr, splitCodes, splitStride, cols[0], n);
+      sd1Range(data, stride, cOff, offs[0], primarySlotArr, splitCodes, splitStride, cols[0], startRow, endRow);
     } else if (fLen === 2) {
-      sd2All(data, stride, cOff, offs[0], offs[1], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], n);
+      sd2Range(data, stride, cOff, offs[0], offs[1], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], startRow, endRow);
     } else if (fLen === 3) {
-      sd3All(data, stride, cOff, offs[0], offs[1], offs[2], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], n);
+      sd3Range(data, stride, cOff, offs[0], offs[1], offs[2], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], startRow, endRow);
     } else if (fLen === 4) {
-      sd4All(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], cols[3], n);
+      sd4Range(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], cols[3], startRow, endRow);
     } else if (fLen === 5) {
-      sd5All(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], cols[3], cols[4], n);
+      sd5Range(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], cols[3], cols[4], startRow, endRow);
     } else if (fLen === 6) {
-      sd6All(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], offs[5], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], n);
+      sd6Range(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], offs[5], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], startRow, endRow);
     }
     if (plan.extraAvgOffs.length > 0) {
       mirrorExtraAvgCounts(data, stride, totalSlots, cOff, plan.extraAvgOffs);
     }
     return;
   }
-  sdGeneralAll(data, stride, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, n);
+  sdGeneralRange(data, stride, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, startRow, endRow);
 }
 
-export function reduceSplitDenseIndexed(buffers, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, rowIndexes, rowCount, delta, totalSlots) {
+export function reduceSplitDenseAll(buffers, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, n, totalSlots, wasmEngine, slotCache, splitCache) {
+  reduceSplitDenseRange(buffers, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, 0, n, totalSlots, wasmEngine, slotCache, splitCache);
+}
+
+export function reduceSplitDenseIndexed(buffers, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, rowIndexes, rowCount, delta, totalSlots, wasmEngine, rowIndexesHandle, slotCache, splitCache, slotLen) {
   if (!rowCount || !splitStride) return;
-  var data = buffers.data;
   var stride = plan.stride;
   var add = delta > 0;
+  if (wasmEngine && buffers._wasmHandle && buffers._wasmHandle.alive && rowIndexesHandle && rowIndexesHandle.alive) {
+    var wFLen = resolveWasmColPtrs(plan, getNumericColumn, wasmEngine);
+    if (wFLen >= 0) {
+      var livePS = liveU32(primarySlotArr, slotCache);
+      var liveSC = liveU32(splitCodes, splitCache);
+      var lenHint = slotLen || livePS.length;
+      var pPtr = wasmEngine.ensureU32Ptr(livePS, lenHint, slotCache);
+      var sPtr = pPtr >= 0 ? wasmEngine.ensureU32Ptr(liveSC, lenHint, splitCache) : -1;
+      if (pPtr >= 0 && sPtr >= 0) {
+        wasmEngine.sdScanIdx(buffers._wasmHandle.ptr, pPtr, sPtr, splitStride, stride, plan.fastCountOff, plan.sumFieldOffs, _wasmColPtrs, wFLen, rowIndexesHandle.ptr, rowCount, add);
+        if (plan.extraAvgOffs.length > 0) {
+          var wCapSlots = totalSlots > 0 ? totalSlots : buffers.capacity;
+          mirrorExtraAvgCounts(buffers.data, stride, wCapSlots, plan.fastCountOff, plan.extraAvgOffs);
+        }
+        return;
+      }
+    }
+  }
+  prefetchPlanColumns(plan, getNumericColumn);
+  var data = buffers.data;
+  primarySlotArr = liveU32(primarySlotArr, slotCache);
+  splitCodes = liveU32(splitCodes, splitCache);
+  rowIndexes = liveU32(rowIndexes, rowIndexesHandle);
   var cols = resolveFastColumns(plan, getNumericColumn);
   if (cols) {
     var cOff = plan.fastCountOff;
@@ -1930,33 +2205,45 @@ export function reduceSplitDenseIndexed(buffers, plan, getNumericColumn, primary
 // Scalar (KPI) reductions into slot 0 of buffers.data
 // ============================================================================
 
-export function reduceScalarAll(buffers, plan, getNumericColumn, n) {
-  if (!n) return;
-  var data = buffers.data;
+export function reduceScalarRange(buffers, plan, getNumericColumn, startRow, endRow, wasmEngine) {
+  var rowCount = endRow - startRow;
+  if (rowCount <= 0) return;
+  prefetchPlanColumns(plan, getNumericColumn);
   var i, f, col, vals, hasNaN, v, s, s2;
   if (plan.countOffset >= 0) {
-    data[plan.countOffset] += n;
+    buffers.data[plan.countOffset] += rowCount;
   }
   var sumFields = plan.sumFields;
   var sumFieldOffs = plan.sumFieldOffs;
   var sumFieldAvgOffs = plan.sumFieldAvgOffs;
   for (f = 0; f < sumFields.length; ++f) {
     col = getNumericColumn(sumFields[f]);
-    vals = col.values;
     hasNaN = col.hasNaN;
     s = 0;
     s2 = 0;
     if (!hasNaN) {
-      for (i = 0; i < n; ++i) s += vals[i];
-      s2 = n;
+      var usedWasm = false;
+      if (wasmEngine) {
+        var colPtr = wasmEngine.ensureF64Ptr(col, endRow);
+        if (colPtr >= 0) {
+          s = wasmEngine.scalarSumF64(colPtr, startRow, endRow);
+          usedWasm = true;
+        }
+      }
+      if (!usedWasm) {
+        vals = col.values;
+        for (i = startRow; i < endRow; ++i) s += vals[i];
+      }
+      s2 = rowCount;
     } else {
-      for (i = 0; i < n; ++i) {
+      vals = col.values;
+      for (i = startRow; i < endRow; ++i) {
         v = vals[i];
         if (v === v) { s += v; s2 += 1; }
       }
     }
-    data[sumFieldOffs[f]] += s;
-    if (sumFieldAvgOffs[f] >= 0) data[sumFieldAvgOffs[f]] += s2;
+    buffers.data[sumFieldOffs[f]] += s;
+    if (sumFieldAvgOffs[f] >= 0) buffers.data[sumFieldAvgOffs[f]] += s2;
   }
   var avgNzFields = plan.avgNzFields;
   var avgNzPrimOffs = plan.avgNzPrimOffs;
@@ -1968,24 +2255,30 @@ export function reduceScalarAll(buffers, plan, getNumericColumn, n) {
     s = 0;
     s2 = 0;
     if (!hasNaN) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v = vals[i];
         if (v !== 0) { s += v; s2 += 1; }
       }
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v = vals[i];
         if (v === v && v !== 0) { s += v; s2 += 1; }
       }
     }
-    data[avgNzPrimOffs[f]] += s;
-    data[avgNzSecOffs[f]] += s2;
+    buffers.data[avgNzPrimOffs[f]] += s;
+    buffers.data[avgNzSecOffs[f]] += s2;
   }
 }
 
-export function reduceScalarIndexed(buffers, plan, getNumericColumn, rowIndexes, rowCount, delta) {
+export function reduceScalarAll(buffers, plan, getNumericColumn, n, wasmEngine) {
+  reduceScalarRange(buffers, plan, getNumericColumn, 0, n, wasmEngine);
+}
+
+export function reduceScalarIndexed(buffers, plan, getNumericColumn, rowIndexes, rowCount, delta, rowIndexesHandle) {
   if (!rowCount) return;
+  prefetchPlanColumns(plan, getNumericColumn);
   var data = buffers.data;
+  rowIndexes = liveU32(rowIndexes, rowIndexesHandle);
   var sign = delta > 0 ? 1 : -1;
   var j, f, col, vals, hasNaN, v, s, s2;
   if (plan.countOffset >= 0) {

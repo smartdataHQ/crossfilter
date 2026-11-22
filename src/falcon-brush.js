@@ -7,12 +7,13 @@ import {
   canPlanUseComplement,
   reduceGroupedIndexed,
   reduceMultiGroupsIndexed,
-  reduceScalarIndexed
+  reduceScalarIndexed,
+  reduceSplitDenseIndexed
 } from './columnar-reduce.js';
 
 var MAX_DISCRETE_BINS = 2048;
 var CONTINUOUS_BINS = 256;
-var MAX_CUBE_DOUBLES = 262144; // 2 MB cap per chart cube
+var MAX_CUBE_DOUBLES = 524288; // 4 MB cap per chart cube
 
 function bisectLeftNumeric(arr, len, target) {
   var lo = 0, hi = len, mid;
@@ -44,7 +45,7 @@ function findContinuousBin(splitters, splitCount, v) {
   return lo;
 }
 
-function accumulateRowsIntoCube(cube, binCount, slotCount, stride, plan, getNumericColumn, slotArr, rowIndices, rowBins, baseCount) {
+function accumulateRowsIntoCube(cube, binCount, slotCount, stride, plan, getNumericColumn, slotArr, splitCodes, splitStride, rowIndices, rowBins, baseCount) {
   var sumFields = plan.sumFields;
   var sumFieldOffs = plan.sumFieldOffs;
   var sumFieldAvgOffs = plan.sumFieldAvgOffs;
@@ -71,7 +72,7 @@ function accumulateRowsIntoCube(cube, binCount, slotCount, stride, plan, getNume
         for (j = 0; j < baseCount; ++j) {
           row = rowIndices ? rowIndices[j] : j;
           bin = rowBins[j];
-          s = slotArr ? slotArr[row] : 0;
+          s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
           cube[((bin + 1) * slotCount + s) * stride + fastCOff] += 1;
         }
       } else if (fLen === 1) {
@@ -79,7 +80,7 @@ function accumulateRowsIntoCube(cube, binCount, slotCount, stride, plan, getNume
         for (j = 0; j < baseCount; ++j) {
           row = rowIndices ? rowIndices[j] : j;
           bin = rowBins[j];
-          s = slotArr ? slotArr[row] : 0;
+          s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
           o = ((bin + 1) * slotCount + s) * stride;
           if (hasC) cube[o + fastCOff] += 1;
           cube[o + o0] += c0[row];
@@ -89,7 +90,7 @@ function accumulateRowsIntoCube(cube, binCount, slotCount, stride, plan, getNume
         for (j = 0; j < baseCount; ++j) {
           row = rowIndices ? rowIndices[j] : j;
           bin = rowBins[j];
-          s = slotArr ? slotArr[row] : 0;
+          s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
           o = ((bin + 1) * slotCount + s) * stride;
           if (hasC) cube[o + fastCOff] += 1;
           cube[o + p0] += a0[row];
@@ -100,7 +101,7 @@ function accumulateRowsIntoCube(cube, binCount, slotCount, stride, plan, getNume
         for (j = 0; j < baseCount; ++j) {
           row = rowIndices ? rowIndices[j] : j;
           bin = rowBins[j];
-          s = slotArr ? slotArr[row] : 0;
+          s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
           o = ((bin + 1) * slotCount + s) * stride;
           if (hasC) cube[o + fastCOff] += 1;
           cube[o + q0] += b0[row];
@@ -113,7 +114,7 @@ function accumulateRowsIntoCube(cube, binCount, slotCount, stride, plan, getNume
         for (j = 0; j < baseCount; ++j) {
           row = rowIndices ? rowIndices[j] : j;
           bin = rowBins[j];
-          s = slotArr ? slotArr[row] : 0;
+          s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
           o = ((bin + 1) * slotCount + s) * stride;
           if (hasC) cube[o + fastCOff] += 1;
           cube[o + r0] += d0[row];
@@ -139,7 +140,7 @@ function accumulateRowsIntoCube(cube, binCount, slotCount, stride, plan, getNume
     for (j = 0; j < baseCount; ++j) {
       row = rowIndices ? rowIndices[j] : j;
       bin = rowBins[j];
-      s = slotArr ? slotArr[row] : 0;
+      s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
       cube[((bin + 1) * slotCount + s) * stride + cOff] += 1;
     }
   }
@@ -154,7 +155,7 @@ function accumulateRowsIntoCube(cube, binCount, slotCount, stride, plan, getNume
       v = vals[row];
       if (!hasNaN || v === v) {
         bin = rowBins[j];
-        s = slotArr ? slotArr[row] : 0;
+        s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
         o = ((bin + 1) * slotCount + s) * stride;
         cube[o + off] += v;
         if (avgOff >= 0) cube[o + avgOff] += 1;
@@ -172,7 +173,7 @@ function accumulateRowsIntoCube(cube, binCount, slotCount, stride, plan, getNume
       v = vals[row];
       if ((!hasNaN || v === v) && v !== 0) {
         bin = rowBins[j];
-        s = slotArr ? slotArr[row] : 0;
+        s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
         o = ((bin + 1) * slotCount + s) * stride;
         cube[o + pOff] += v;
         cube[o + sOff] += 1;
@@ -314,45 +315,83 @@ function buildSharedCubesPass(cubeEntries, kpiCube, plan, getNumericColumn, rowI
   return false;
 }
 
-export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, kpiInfo, getNumericColumn) {
-  var rowIndices = baseRows ? baseRows.indices : null;
+export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, kpiInfo, getNumericColumn, wasmEngine) {
+  var rowIndices = baseRows ? (baseRows.handle && baseRows.handle.alive ? baseRows.handle.view : baseRows.indices) : null;
   var baseCount = baseRows ? baseRows.length : n;
   if (baseCount <= 0) {
     return null;
   }
 
+  var wasm = wasmEngine || null;
+  var rowIdxPtr = !rowIndices ? 0 : ((wasm && baseRows && baseRows.handle && baseRows.handle.alive) ? baseRows.handle.ptr : -1);
   var mode = null; // 'discrete' | 'continuous'
   var isNumeric = dimSource.isNumeric;
+  var getRawVals = dimSource.getRawVals || null;
+  var rawCol = dimSource.rawCol || null;
   var rawVals = dimSource.rawVals; // Float64Array or null
   var lazyCodes = dimSource.lazyCodes;
+  var lazyCodeCounts = dimSource.lazyCodeCounts || null;
+  var codesHandle = dimSource.codesHandle || null;
   var lazyCodeToValue = dimSource.lazyCodeToValue;
   var sortedVals = null;
   var binCount = 0;
   var splitters = null;
+  var useArithBins = false;
+  var arithOrigin = 0;
+  var arithLimit = 0;
+  var arithScale = 0;
   var binMin = null;
   var binMax = null;
   var binOffsets = null;
   var binRows = null;
-  var rowBins = new Uint16Array(baseCount);
+  var binRowsHandle = null;
+  var rowBinsHandle = wasm ? wasm.allocU16(baseCount, function(v) { rowBins = v; }) : null;
+  var rowBins = rowBinsHandle ? rowBinsHandle.view : new Uint16Array(baseCount);
   var prefixTotalCount;
   var j, row, v, b;
+
+  function cleanupTempBuild() {
+    if (rowBinsHandle && wasm) {
+      wasm.freeHandle(rowBinsHandle);
+      rowBinsHandle = null;
+    }
+    rowBins = null;
+  }
+
+  function cleanupAllBuild() {
+    cleanupTempBuild();
+    if (binRowsHandle && wasm) {
+      wasm.freeHandle(binRowsHandle);
+      binRowsHandle = null;
+    }
+    binRows = null;
+  }
 
   if (lazyCodes) {
     var codeLen = lazyCodeToValue.length;
     if (codeLen - 1 > MAX_DISCRETE_BINS) {
+      cleanupAllBuild();
       return null;
     }
     var activeCodes = [];
-    var codeUsed = new Uint8Array(codeLen);
-    for (j = 0; j < baseCount; ++j) {
-      row = rowIndices ? rowIndices[j] : j;
-      var c = lazyCodes[row];
-      if (!codeUsed[c]) {
-        codeUsed[c] = 1;
-        activeCodes.push(c);
+    if (!rowIndices && lazyCodeCounts) {
+      for (var lc = 1; lc < codeLen; ++lc) {
+        if (lazyCodeCounts[lc] > 0) activeCodes.push(lc);
+      }
+    } else {
+      var liveLCodes0 = (codesHandle && codesHandle._wasmHandle && codesHandle._wasmHandle.alive) ? codesHandle._wasmHandle.view : lazyCodes;
+      var codeUsed = new Uint8Array(codeLen);
+      for (j = 0; j < baseCount; ++j) {
+        row = rowIndices ? rowIndices[j] : j;
+        var c = liveLCodes0[row];
+        if (!codeUsed[c]) {
+          codeUsed[c] = 1;
+          activeCodes.push(c);
+        }
       }
     }
     if (activeCodes.length === 0 || activeCodes.length > MAX_DISCRETE_BINS) {
+      cleanupAllBuild();
       return null;
     }
     activeCodes.sort(function(a, b2) {
@@ -368,14 +407,42 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
       codeToBin[activeCodes[b]] = b;
     }
     prefixTotalCount = new Uint32Array(binCount + 1);
-    for (j = 0; j < baseCount; ++j) {
-      row = rowIndices ? rowIndices[j] : j;
-      b = codeToBin[lazyCodes[row]];
-      rowBins[j] = b;
-      prefixTotalCount[b + 1] += 1;
+
+    var discWasmDone = false;
+    if (wasm && rowBinsHandle && rowBinsHandle.alive && rowIdxPtr >= 0) {
+      var liveCodesPtr = wasm.ensureU32Ptr(
+        (codesHandle && codesHandle._wasmHandle && codesHandle._wasmHandle.alive) ? codesHandle._wasmHandle.view : lazyCodes,
+        n,
+        codesHandle
+      );
+      if (liveCodesPtr >= 0) {
+        var c2bH = wasm.allocU32(codeLen);
+        var pCntH = c2bH ? wasm.allocU32(binCount + 1) : null;
+        if (c2bH && pCntH) {
+          c2bH.view.set(codeToBin);
+          pCntH.view.fill(0, 0, binCount + 1);
+          wasm.falconBinDiscreteU32(liveCodesPtr, rowIdxPtr, baseCount, c2bH.ptr, rowBinsHandle.ptr, pCntH.ptr);
+          prefixTotalCount.set(pCntH.view.subarray(0, binCount + 1));
+          discWasmDone = true;
+        }
+        if (pCntH) wasm.freeHandle(pCntH);
+        if (c2bH) wasm.freeHandle(c2bH);
+      }
+    }
+    if (!discWasmDone) {
+      if (baseRows && baseRows.handle && baseRows.handle.alive) rowIndices = baseRows.handle.view;
+      var liveLCodes = (codesHandle && codesHandle._wasmHandle && codesHandle._wasmHandle.alive) ? codesHandle._wasmHandle.view : lazyCodes;
+      for (j = 0; j < baseCount; ++j) {
+        row = rowIndices ? rowIndices[j] : j;
+        b = codeToBin[liveLCodes[row]];
+        rowBins[j] = b;
+        prefixTotalCount[b + 1] += 1;
+      }
     }
     mode = 'discrete';
   } else if (rawVals) {
+    if (getRawVals) rawVals = getRawVals();
+    if (baseRows && baseRows.handle && baseRows.handle.alive) rowIndices = baseRows.handle.view;
     // Probe uniqueness up to MAX_DISCRETE_BINS
     var uniqMap = new Map();
     var tooMany = false;
@@ -407,7 +474,7 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
       }
       mode = 'discrete';
     } else {
-      // Continuous exact quantile bins (B <= 256) + CSR per-bin row lists
+      // Continuous 256-bin histogram + CSR per-bin row lists.
       var sampleSize = baseCount < 2048 ? baseCount : 2048;
       var sample = new Float64Array(sampleSize);
       var step = baseCount / sampleSize;
@@ -417,48 +484,163 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
         sample[j] = rawVals[row];
       }
       sample.sort();
-      var rawSplits = [];
-      for (b = 1; b < CONTINUOUS_BINS; ++b) {
-        var sp = sample[Math.floor((b * sampleSize) / CONTINUOUS_BINS)];
-        if (rawSplits.length === 0 || sp > rawSplits[rawSplits.length - 1]) {
-          rawSplits.push(sp);
-        }
-      }
-      var splitCount = rawSplits.length;
-      splitters = Float64Array.from(rawSplits);
-      binCount = splitCount + 1;
-      binMin = new Float64Array(binCount);
-      binMax = new Float64Array(binCount);
-      binMin.fill(Infinity);
-      binMax.fill(-Infinity);
-      var binCounts = new Uint32Array(binCount);
-      prefixTotalCount = new Uint32Array(binCount + 1);
 
-      for (j = 0; j < baseCount; ++j) {
-        row = rowIndices ? rowIndices[j] : j;
-        v = rawVals[row];
-        b = findContinuousBin(splitters, splitCount, v);
-        rowBins[j] = b;
-        binCounts[b] += 1;
-        prefixTotalCount[b + 1] += 1;
-        if (v < binMin[b]) binMin[b] = v;
-        if (v > binMax[b]) binMax[b] = v;
+      var sMin = sample[0];
+      var sMax = sample[sampleSize - 1];
+      var p01 = sample[Math.floor(sampleSize * 0.01)];
+      var p25 = sample[sampleSize >> 2];
+      var p75 = sample[(sampleSize * 3) >> 2];
+      var p99 = sample[Math.floor(sampleSize * 0.99)];
+
+      var fullSpan = sMax - sMin;
+      var clipSpan = p99 - p01;
+      var arithLo = fullSpan <= 2.5 * clipSpan ? sMin : p01;
+      var arithHi = fullSpan <= 2.5 * clipSpan ? sMax : p99;
+      var arithSpan = arithHi - arithLo;
+      var iqr = p75 - p25;
+      useArithBins = arithSpan > 0 && arithSpan < Infinity && (iqr * 10 >= arithSpan);
+
+      var binCounts;
+      if (useArithBins) {
+        arithOrigin = arithLo;
+        arithLimit = arithHi;
+        arithScale = (CONTINUOUS_BINS - 2) / arithSpan;
+        binCount = CONTINUOUS_BINS;
+        binMin = new Float64Array(binCount);
+        binMax = new Float64Array(binCount);
+        binMin.fill(Infinity);
+        binMax.fill(-Infinity);
+        binCounts = new Uint32Array(binCount);
+        prefixTotalCount = new Uint32Array(binCount + 1);
+        var aHiBin = CONTINUOUS_BINS - 1;
+        var aMaxMid = CONTINUOUS_BINS - 2;
+
+        var arithWasmDone = false;
+        if (wasm && rowBinsHandle && rowBinsHandle.alive && rowIdxPtr >= 0 && rawCol) {
+          var rawPtrA = wasm.ensureF64Ptr(rawCol, n);
+          if (rawPtrA >= 0) {
+            var bcH = wasm.allocU32(binCount);
+            var bMinH = bcH ? wasm.allocF64(binCount) : null;
+            var bMaxH = bMinH ? wasm.allocF64(binCount) : null;
+            if (bcH && bMinH && bMaxH) {
+              bcH.view.fill(0, 0, binCount);
+              bMinH.view.fill(Infinity, 0, binCount);
+              bMaxH.view.fill(-Infinity, 0, binCount);
+              wasm.falconBinArithF64(rawPtrA, rowIdxPtr, baseCount, arithOrigin, arithLimit, arithScale, aMaxMid, rowBinsHandle.ptr, bcH.ptr, bMinH.ptr, bMaxH.ptr);
+              binCounts.set(bcH.view.subarray(0, binCount));
+              binMin.set(bMinH.view.subarray(0, binCount));
+              binMax.set(bMaxH.view.subarray(0, binCount));
+              for (b = 0; b < binCount; ++b) prefixTotalCount[b + 1] = binCounts[b];
+              arithWasmDone = true;
+            }
+            if (bMaxH) wasm.freeHandle(bMaxH);
+            if (bMinH) wasm.freeHandle(bMinH);
+            if (bcH) wasm.freeHandle(bcH);
+          }
+        }
+        if (!arithWasmDone) {
+          if (getRawVals) rawVals = getRawVals();
+          if (baseRows && baseRows.handle && baseRows.handle.alive) rowIndices = baseRows.handle.view;
+          if (!rowIndices) {
+            for (j = 0; j < baseCount; ++j) {
+              v = rawVals[j];
+              if (v < arithOrigin) b = 0;
+              else if (v >= arithLimit) b = aHiBin;
+              else {
+                b = 1 + (((v - arithOrigin) * arithScale) | 0);
+                if (b > aMaxMid) b = aMaxMid;
+                else if (b < 1) b = 1;
+              }
+              rowBins[j] = b;
+              binCounts[b] += 1;
+              prefixTotalCount[b + 1] += 1;
+              if (v < binMin[b]) binMin[b] = v;
+              if (v > binMax[b]) binMax[b] = v;
+            }
+          } else {
+            for (j = 0; j < baseCount; ++j) {
+              v = rawVals[rowIndices[j]];
+              if (v < arithOrigin) b = 0;
+              else if (v >= arithLimit) b = aHiBin;
+              else {
+                b = 1 + (((v - arithOrigin) * arithScale) | 0);
+                if (b > aMaxMid) b = aMaxMid;
+                else if (b < 1) b = 1;
+              }
+              rowBins[j] = b;
+              binCounts[b] += 1;
+              prefixTotalCount[b + 1] += 1;
+              if (v < binMin[b]) binMin[b] = v;
+              if (v > binMax[b]) binMax[b] = v;
+            }
+          }
+        }
+      } else {
+        var rawSplits = [];
+        for (b = 1; b < CONTINUOUS_BINS; ++b) {
+          var sp = sample[Math.floor((b * sampleSize) / CONTINUOUS_BINS)];
+          if (rawSplits.length === 0 || sp > rawSplits[rawSplits.length - 1]) {
+            rawSplits.push(sp);
+          }
+        }
+        var splitCount = rawSplits.length;
+        splitters = Float64Array.from(rawSplits);
+        binCount = splitCount + 1;
+        binMin = new Float64Array(binCount);
+        binMax = new Float64Array(binCount);
+        binMin.fill(Infinity);
+        binMax.fill(-Infinity);
+        binCounts = new Uint32Array(binCount);
+        prefixTotalCount = new Uint32Array(binCount + 1);
+
+        for (j = 0; j < baseCount; ++j) {
+          row = rowIndices ? rowIndices[j] : j;
+          v = rawVals[row];
+          b = findContinuousBin(splitters, splitCount, v);
+          rowBins[j] = b;
+          binCounts[b] += 1;
+          prefixTotalCount[b + 1] += 1;
+          if (v < binMin[b]) binMin[b] = v;
+          if (v > binMax[b]) binMax[b] = v;
+        }
       }
 
       binOffsets = new Uint32Array(binCount + 1);
       for (b = 0; b < binCount; ++b) {
         binOffsets[b + 1] = binOffsets[b] + binCounts[b];
       }
-      binRows = new Uint32Array(baseCount);
-      var writePos = new Uint32Array(binOffsets.subarray(0, binCount));
-      for (j = 0; j < baseCount; ++j) {
-        row = rowIndices ? rowIndices[j] : j;
-        b = rowBins[j];
-        binRows[writePos[b]++] = row;
+
+      var csrWasmDone = false;
+      if (wasm && rowBinsHandle && rowBinsHandle.alive && rowIdxPtr >= 0) {
+        binRowsHandle = wasm.allocU32(baseCount, function(vv) { binRows = vv; });
+        var wpH = binRowsHandle ? wasm.allocU32(binCount) : null;
+        if (binRowsHandle && wpH) {
+          binRows = binRowsHandle.view;
+          wpH.view.set(binOffsets.subarray(0, binCount));
+          wasm.falconCsrScatter(rowBinsHandle.ptr, rowIdxPtr, baseCount, wpH.ptr, binRowsHandle.ptr);
+          csrWasmDone = true;
+        }
+        if (wpH) wasm.freeHandle(wpH);
+      }
+      if (!csrWasmDone) {
+        if (binRowsHandle && wasm) { wasm.freeHandle(binRowsHandle); binRowsHandle = null; }
+        binRows = new Uint32Array(baseCount);
+        var writePos = new Uint32Array(binOffsets.subarray(0, binCount));
+        if (baseRows && baseRows.handle && baseRows.handle.alive) rowIndices = baseRows.handle.view;
+        if (!rowIndices) {
+          for (j = 0; j < baseCount; ++j) {
+            binRows[writePos[rowBins[j]]++] = j;
+          }
+        } else {
+          for (j = 0; j < baseCount; ++j) {
+            binRows[writePos[rowBins[j]]++] = rowIndices[j];
+          }
+        }
       }
       mode = 'continuous';
     }
   } else {
+    cleanupAllBuild();
     return null;
   }
 
@@ -472,21 +654,44 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
   var planKeys = [];
   var fallbackEntries = [];
 
+  function allocCubeEntry(entryObj, doubles) {
+    if (wasm) {
+      var h = wasm.allocF64(doubles, function(vv) { entryObj.cube = vv; });
+      if (h) {
+        entryObj.cubeHandle = h;
+        entryObj.cube = h.view;
+        return;
+      }
+    }
+    entryObj.cubeHandle = null;
+    entryObj.cube = new Float64Array(doubles);
+  }
+
   for (var gi = 0; gi < candidateInfos.length; ++gi) {
     var info = candidateInfos[gi];
     if (!info || !info.plan || !canPlanUseComplement(info.plan, getNumericColumn)) continue;
     var doubles = (binCount + 1) * info.slotCount * info.plan.stride;
     if (doubles > MAX_CUBE_DOUBLES) continue;
     var entry = {
-      cube: new Float64Array(doubles),
+      cube: null,
+      cubeHandle: null,
+      getSlotArr: info.getSlotArr || null,
+      getSplitCodes: info.getSplitCodes || null,
       groupRef: info.groupRef,
+      isSplitDense: !!info.isSplitDense,
       plan: info.plan,
       prefixRowCounts: info.plan.countOffset < 0 ? new Uint32Array((binCount + 1) * info.slotCount) : null,
       slotArr: info.slotArr,
-      slotCount: info.slotCount
+      slotCache: info.slotCache || null,
+      slotCount: info.slotCount,
+      splitCache: info.splitCache || null,
+      splitCodes: info.isSplitDense ? info.splitCodes : null,
+      splitStride: info.isSplitDense ? info.splitStride : 0
     };
+    allocCubeEntry(entry, doubles);
     cubesByGroup.set(info.groupRef, entry);
-    if (info.plan.canCoScan && info.plan.sumFields.length >= 1 && info.plan.sumFields.length <= 5) {
+    var sfLen = info.plan.sumFields.length;
+    if (!entry.isSplitDense && info.plan.canCoScan && (wasm ? sfLen <= 6 : (sfLen >= 1 && sfLen <= 5))) {
       var pk = info.plan.coScanKey;
       if (!eligibleByPlan[pk]) {
         eligibleByPlan[pk] = [];
@@ -503,64 +708,142 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
     var kpiDoubles = (binCount + 1) * kpiInfo.plan.stride;
     if (kpiDoubles <= MAX_CUBE_DOUBLES) {
       kpiEntry = {
-        cube: new Float64Array(kpiDoubles),
+        cube: null,
+        cubeHandle: null,
         groupRef: kpiInfo.groupRef,
         plan: kpiInfo.plan,
         slotCount: 1
       };
+      allocCubeEntry(kpiEntry, kpiDoubles);
       cubesByGroup.set(kpiInfo.groupRef, kpiEntry);
     }
   }
 
   if (cubesByGroup.size === 0) {
+    cleanupAllBuild();
     return null;
   }
 
-  // Build cubes in fused passes by planKey!
+  // Refresh live WASM-backed views in case allocations or canPlanUseComplement() grew linear memory
+  function refreshLiveViews() {
+    if (baseRows && baseRows.handle && baseRows.handle.alive) {
+      rowIndices = baseRows.handle.view;
+    }
+    cubesByGroup.forEach(function(ce) {
+      if (ce.getSlotArr) ce.slotArr = ce.getSlotArr();
+      if (ce.getSplitCodes) ce.splitCodes = ce.getSplitCodes();
+    });
+  }
+  refreshLiveViews();
+
+  // Build cubes in fused passes by planKey (WASM-SIMD first, JS fallback!)
   var kpiBuilt = false;
+  var wColPtrs = [0, 0, 0, 0, 0, 0];
+  var wCubePtrs = [0, 0, 0, 0, 0];
+  var wSlotPtrs = [0, 0, 0, 0, 0];
+  var wPlaneBytes = [0, 0, 0, 0, 0];
+
+  function resolveFalconWasmCols(plan) {
+    if (!wasm || !rowBinsHandle || !rowBinsHandle.alive || rowIdxPtr < 0) return -1;
+    if (plan.avgNzFields.length > 0 || plan.sumFields.length > 6) return -1;
+    var sf = plan.sumFields;
+    for (var fi = 0; fi < sf.length; ++fi) {
+      var col = getNumericColumn(sf[fi]);
+      if (!col || col.hasNaN) return -1;
+      var cp = wasm.ensureF64Ptr(col, n);
+      if (cp < 0) return -1;
+      wColPtrs[fi] = cp;
+    }
+    return sf.length;
+  }
+
   for (var pki = 0; pki < planKeys.length; ++pki) {
     var pKey = planKeys[pki];
     var list = eligibleByPlan[pKey];
     var plan = list[0].plan;
-    var matchKpiCube = (!kpiBuilt && kpiEntry && kpiEntry.plan.coScanKey === pKey) ? kpiEntry.cube : null;
+    var matchKpiEntry = (!kpiBuilt && kpiEntry && kpiEntry.plan.coScanKey === pKey) ? kpiEntry : null;
     var pos = 0;
     var usedFused = false;
-    while (pos < list.length) {
-      var chunk = list.slice(pos, pos + 5);
-      var ok = buildSharedCubesPass(chunk, pos === 0 ? matchKpiCube : null, plan, getNumericColumn, rowIndices, rowBins, baseCount);
-      if (!ok) {
-        // hasNaN encountered -> fall back cleanly
-        for (var fi = pos; fi < list.length; ++fi) {
-          list[fi].cube.fill(0);
-          fallbackEntries.push(list[fi]);
-        }
-        if (pos === 0 && matchKpiCube) {
-          matchKpiCube.fill(0);
-          matchKpiCube = null;
-        }
-        usedFused = false;
-        break;
+    var wfLen = resolveFalconWasmCols(plan);
+    var canWasmChunk = wfLen >= 0 && (!matchKpiEntry || (matchKpiEntry.cubeHandle && matchKpiEntry.cubeHandle.alive));
+    if (canWasmChunk) {
+      var allSPtrs = new Array(list.length);
+      for (var wsi = 0; wsi < list.length; ++wsi) {
+        var leW = list[wsi];
+        if (!leW.cubeHandle || !leW.cubeHandle.alive) { canWasmChunk = false; break; }
+        var liveSA = leW.getSlotArr ? leW.getSlotArr() : leW.slotArr;
+        var sp = wasm.ensureU32Ptr(liveSA, n, leW.slotCache);
+        if (sp < 0) { canWasmChunk = false; break; }
+        allSPtrs[wsi] = sp;
       }
-      usedFused = true;
-      pos += chunk.length;
+      if (canWasmChunk) {
+        while (pos < list.length) {
+          var wChunk = list.length - pos;
+          if (wChunk > 5) wChunk = 5;
+          for (var wc = 0; wc < wChunk; ++wc) {
+            var we = list[pos + wc];
+            wCubePtrs[wc] = we.cubeHandle.ptr;
+            wSlotPtrs[wc] = allSPtrs[pos + wc];
+            wPlaneBytes[wc] = we.slotCount * plan.stride * 8;
+          }
+          var kpiPtr = (pos === 0 && matchKpiEntry) ? matchKpiEntry.cubeHandle.ptr : 0;
+          wasm.falconBuildCubes(
+            wCubePtrs, wSlotPtrs, wPlaneBytes, wChunk, kpiPtr,
+            plan.stride, plan.fastCountOff, plan.sumFieldOffs,
+            wColPtrs, wfLen, rowBinsHandle.ptr, rowIdxPtr, baseCount
+          );
+          pos += wChunk;
+        }
+        usedFused = true;
+      }
     }
+
+    if (!usedFused) {
+      refreshLiveViews();
+      var jsCanFused = plan.sumFields.length >= 1 && plan.sumFields.length <= 5;
+      if (!jsCanFused) {
+        for (var f0i = 0; f0i < list.length; ++f0i) fallbackEntries.push(list[f0i]);
+      } else {
+        while (pos < list.length) {
+          var chunk = list.slice(pos, pos + 5);
+          var ok = buildSharedCubesPass(chunk, (pos === 0 && matchKpiEntry) ? matchKpiEntry.cube : null, plan, getNumericColumn, rowIndices, rowBins, baseCount);
+          if (!ok) {
+            for (var fi = pos; fi < list.length; ++fi) {
+              list[fi].cube.fill(0);
+              fallbackEntries.push(list[fi]);
+            }
+            if (pos === 0 && matchKpiEntry) {
+              matchKpiEntry.cube.fill(0);
+              matchKpiEntry = null;
+            }
+            usedFused = false;
+            break;
+          }
+          usedFused = true;
+          pos += chunk.length;
+        }
+      }
+    }
+
     if (usedFused) {
-      if (matchKpiCube) {
+      if (matchKpiEntry) {
         kpiBuilt = true;
         if (plan.extraAvgOffs.length > 0 && plan.fastCountOff >= 0) {
+          var kCubeLive = matchKpiEntry.cube;
           for (b = 0; b <= binCount; ++b) {
-            var kv = matchKpiCube[b * plan.stride + plan.fastCountOff];
-            for (var ke = 0; ke < plan.extraAvgOffs.length; ++ke) matchKpiCube[b * plan.stride + plan.extraAvgOffs[ke]] = kv;
+            var kv = kCubeLive[b * plan.stride + plan.fastCountOff];
+            for (var ke = 0; ke < plan.extraAvgOffs.length; ++ke) kCubeLive[b * plan.stride + plan.extraAvgOffs[ke]] = kv;
           }
         }
       }
       if (plan.extraAvgOffs.length > 0 && plan.fastCountOff >= 0) {
         for (var li = 0; li < list.length; ++li) {
           var le = list[li];
+          var leCube = le.cube;
           var cells = (binCount + 1) * le.slotCount;
           for (var ci = 0, cb = 0; ci < cells; ++ci, cb += plan.stride) {
-            var lv = le.cube[cb + plan.fastCountOff];
-            for (var ee = 0; ee < plan.extraAvgOffs.length; ++ee) le.cube[cb + plan.extraAvgOffs[ee]] = lv;
+            var lv = leCube[cb + plan.fastCountOff];
+            for (var ee = 0; ee < plan.extraAvgOffs.length; ++ee) leCube[cb + plan.extraAvgOffs[ee]] = lv;
           }
         }
       }
@@ -569,31 +852,104 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
 
   for (var fbi = 0; fbi < fallbackEntries.length; ++fbi) {
     var fe = fallbackEntries[fbi];
-    accumulateRowsIntoCube(fe.cube, binCount, fe.slotCount, fe.plan.stride, fe.plan, getNumericColumn, fe.slotArr, rowIndices, rowBins, baseCount);
+    var feWasmDone = false;
+    if (fe.isSplitDense && fe.cubeHandle && fe.cubeHandle.alive) {
+      var sdFLen = resolveFalconWasmCols(fe.plan);
+      if (sdFLen >= 0) {
+        var livePS = fe.getSlotArr ? fe.getSlotArr() : fe.slotArr;
+        var liveSC = fe.getSplitCodes ? fe.getSplitCodes() : fe.splitCodes;
+        var pPtr = wasm.ensureU32Ptr(livePS, n, fe.slotCache);
+        var sPtr = pPtr >= 0 ? wasm.ensureU32Ptr(liveSC, n, fe.splitCache) : -1;
+        if (pPtr >= 0 && sPtr >= 0) {
+          wasm.falconBuildSplitCube(
+            fe.cubeHandle.ptr, pPtr, sPtr, fe.splitStride, fe.slotCount * fe.plan.stride * 8,
+            fe.plan.stride, fe.plan.fastCountOff, fe.plan.sumFieldOffs,
+            wColPtrs, sdFLen, rowBinsHandle.ptr, rowIdxPtr, baseCount
+          );
+          if (fe.plan.extraAvgOffs.length > 0 && fe.plan.fastCountOff >= 0) {
+            var feCube = fe.cube;
+            var feCells = (binCount + 1) * fe.slotCount;
+            for (var fci = 0, fcb = 0; fci < feCells; ++fci, fcb += fe.plan.stride) {
+              var flv = feCube[fcb + fe.plan.fastCountOff];
+              for (var fee = 0; fee < fe.plan.extraAvgOffs.length; ++fee) feCube[fcb + fe.plan.extraAvgOffs[fee]] = flv;
+            }
+          }
+          feWasmDone = true;
+        }
+      }
+    }
+    if (!feWasmDone) {
+      refreshLiveViews();
+      accumulateRowsIntoCube(fe.cube, binCount, fe.slotCount, fe.plan.stride, fe.plan, getNumericColumn, fe.slotArr, fe.splitCodes, fe.splitStride, rowIndices, rowBins, baseCount);
+    }
   }
   if (kpiEntry && !kpiBuilt) {
-    accumulateRowsIntoCube(kpiEntry.cube, binCount, 1, kpiEntry.plan.stride, kpiEntry.plan, getNumericColumn, null, rowIndices, rowBins, baseCount);
+    refreshLiveViews();
+    accumulateRowsIntoCube(kpiEntry.cube, binCount, 1, kpiEntry.plan.stride, kpiEntry.plan, getNumericColumn, null, null, 0, rowIndices, rowBins, baseCount);
   }
 
   // Populate prefixRowCounts for groups without OP_COUNT, and compute 1D prefix sums along bins!
+  refreshLiveViews();
   cubesByGroup.forEach(function(ce) {
     if (ce.prefixRowCounts) {
       var prc = ce.prefixRowCounts;
       var sArr = ce.slotArr;
       var sCnt = ce.slotCount;
-      for (j = 0; j < baseCount; ++j) {
-        row = rowIndices ? rowIndices[j] : j;
-        prc[(rowBins[j] + 1) * sCnt + sArr[row]] += 1;
+      if (ce.splitCodes) {
+        var spC = ce.splitCodes;
+        var spS = ce.splitStride;
+        for (j = 0; j < baseCount; ++j) {
+          row = rowIndices ? rowIndices[j] : j;
+          prc[(rowBins[j] + 1) * sCnt + sArr[row] * spS + spC[row]] += 1;
+        }
+      } else {
+        for (j = 0; j < baseCount; ++j) {
+          row = rowIndices ? rowIndices[j] : j;
+          prc[(rowBins[j] + 1) * sCnt + sArr[row]] += 1;
+        }
       }
       prefixSumUint32(prc, binCount, sCnt);
     }
-    prefixSumCube(ce.cube, binCount, ce.slotCount * ce.plan.stride);
+    if (wasm && ce.cubeHandle && ce.cubeHandle.alive) {
+      wasm.falconPrefixSumF64(ce.cubeHandle.ptr, binCount, ce.slotCount * ce.plan.stride);
+    } else {
+      prefixSumCube(ce.cube, binCount, ce.slotCount * ce.plan.stride);
+    }
   });
 
-  // Free temporary rowBins array immediately!
-  rowBins = null;
+  // Free temporary rowBins handle immediately!
+  cleanupTempBuild();
 
-  var boundaryBuf = mode === 'continuous' ? new Uint32Array(Math.max(64, (baseCount >>> 6) + 64)) : null;
+  var boundaryCap = Math.max(64, (baseCount >>> 6) + 64);
+  var boundaryHandle = (mode === 'continuous' && wasm) ? wasm.allocU32(boundaryCap, function(vv) { boundaryBuf = vv; }) : null;
+  var boundaryBuf = mode === 'continuous' ? (boundaryHandle ? boundaryHandle.view : new Uint32Array(boundaryCap)) : null;
+
+  function ensureBoundaryCapacity(need, preserveLen) {
+    if (boundaryHandle && boundaryHandle.alive) {
+      if (boundaryHandle.length >= need) {
+        boundaryBuf = boundaryHandle.view;
+        return;
+      }
+      var nextCap = boundaryHandle.length;
+      while (nextCap < need) nextCap <<= 1;
+      var nextH = wasm.reallocU32(boundaryHandle, nextCap, preserveLen, function(vv) { boundaryBuf = vv; });
+      if (nextH) {
+        boundaryHandle = nextH;
+        boundaryBuf = nextH.view;
+        return;
+      }
+      var fallbackArr = new Uint32Array(nextCap);
+      if (preserveLen > 0) fallbackArr.set(boundaryHandle.view.subarray(0, preserveLen));
+      wasm.freeHandle(boundaryHandle);
+      boundaryHandle = null;
+      boundaryBuf = fallbackArr;
+      return;
+    }
+    if (boundaryBuf.length >= need) return;
+    var grown = new Uint32Array(need << 1);
+    if (preserveLen > 0) grown.set(boundaryBuf.subarray(0, preserveLen));
+    boundaryBuf = grown;
+  }
 
   function resolveRangeQuery(queryKind, lo, hi) {
     var fullLo = 0, fullHi = 0, boundaryLen = 0;
@@ -615,14 +971,29 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
     }
 
     // Continuous mode
+    var liveRawVals = getRawVals ? getRawVals() : rawVals;
+    var liveBinRows = (binRowsHandle && binRowsHandle.alive) ? binRowsHandle.view : binRows;
     if (queryKind === 'exact') {
-      var eb = findContinuousBin(splitters, splitters.length, lo);
+      var eb;
+      if (useArithBins) {
+        if (lo < arithOrigin) eb = 0;
+        else if (lo >= arithLimit) eb = binCount - 1;
+        else {
+          eb = 1 + (((lo - arithOrigin) * arithScale) | 0);
+          if (eb > binCount - 2) eb = binCount - 2;
+          else if (eb < 1) eb = 1;
+        }
+      } else {
+        eb = findContinuousBin(splitters, splitters.length, lo);
+      }
       if (eb < binCount && binMin[eb] <= lo && binMax[eb] >= lo) {
         var eStart = binOffsets[eb], eEnd = binOffsets[eb + 1];
-        if (boundaryBuf.length < eEnd - eStart) boundaryBuf = new Uint32Array(eEnd - eStart);
+        ensureBoundaryCapacity(eEnd - eStart, 0);
+        liveRawVals = getRawVals ? getRawVals() : rawVals;
+        liveBinRows = (binRowsHandle && binRowsHandle.alive) ? binRowsHandle.view : binRows;
         for (var ei = eStart; ei < eEnd; ++ei) {
-          var er = binRows[ei];
-          if (rawVals[er] === lo) boundaryBuf[boundaryLen++] = er;
+          var er = liveBinRows[ei];
+          if (liveRawVals[er] === lo) boundaryBuf[boundaryLen++] = er;
         }
       }
       return { boundaryLen: boundaryLen, fullHi: 0, fullLo: 0 };
@@ -632,6 +1003,9 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
       return { boundaryLen: 0, fullHi: 0, fullLo: 0 };
     }
 
+    var rawPtrQ = (wasm && binRowsHandle && binRowsHandle.alive && boundaryHandle && boundaryHandle.alive && rawCol)
+      ? wasm.ensureF64Ptr(rawCol, n)
+      : -1;
     var firstFull = -1, lastFull = -1;
     var pStart, pEnd, pi, pr, pv;
     for (b = 0; b < binCount; ++b) {
@@ -646,16 +1020,18 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
         pStart = binOffsets[b];
         pEnd = binOffsets[b + 1];
         var need = boundaryLen + (pEnd - pStart);
-        if (boundaryBuf.length < need) {
-          var grown = new Uint32Array(need << 1);
-          grown.set(boundaryBuf.subarray(0, boundaryLen));
-          boundaryBuf = grown;
-        }
-        for (pi = pStart; pi < pEnd; ++pi) {
-          pr = binRows[pi];
-          pv = rawVals[pr];
-          if (pv >= lo && pv < hi) {
-            boundaryBuf[boundaryLen++] = pr;
+        ensureBoundaryCapacity(need, boundaryLen);
+        if (rawPtrQ >= 0 && boundaryHandle && boundaryHandle.alive) {
+          boundaryLen += wasm.falconFilterBinF64(rawPtrQ, binRowsHandle.ptr, pStart, pEnd, lo, hi, boundaryHandle.ptr + (boundaryLen << 2));
+        } else {
+          liveRawVals = getRawVals ? getRawVals() : rawVals;
+          liveBinRows = (binRowsHandle && binRowsHandle.alive) ? binRowsHandle.view : binRows;
+          for (pi = pStart; pi < pEnd; ++pi) {
+            pr = liveBinRows[pi];
+            pv = liveRawVals[pr];
+            if (pv >= lo && pv < hi) {
+              boundaryBuf[boundaryLen++] = pr;
+            }
           }
         }
       }
@@ -672,7 +1048,6 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
     var stride = ce.plan.stride;
     var slotCount = ce.slotCount;
     var rowStride = slotCount * stride;
-    var cube = ce.cube;
     var k;
     if (fullHi > fullLo) {
       if (slotCount === 1 && prefixTotalCount[fullHi] - prefixTotalCount[fullLo] <= 0) {
@@ -681,8 +1056,14 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
       }
       var oLo = fullLo * rowStride;
       var oHi = fullHi * rowStride;
-      for (k = 0; k < rowStride; ++k) {
-        data[k] = cube[oHi + k] - cube[oLo + k];
+      if (wasm && ce.cubeHandle && ce.cubeHandle.alive && targetBuffers._wasmHandle && targetBuffers._wasmHandle.alive) {
+        wasm.falconSliceSubF64(ce.cubeHandle.ptr, oLo << 3, oHi << 3, targetBuffers._wasmHandle.ptr, rowStride);
+        data = targetBuffers.data;
+      } else {
+        var cube = ce.cube;
+        for (k = 0; k < rowStride; ++k) {
+          data[k] = cube[oHi + k] - cube[oLo + k];
+        }
       }
       var cOff = ce.plan.countOffset;
       if (cOff >= 0) {
@@ -726,7 +1107,7 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
       info.ensureBuffers();
       applyPrefixToEntry(ce, info.buffers, fullLo, fullHi);
       if (bLen > 0) {
-        if (ce.plan.canCoScan) {
+        if (!ce.isSplitDense && ce.plan.canCoScan) {
           var pk = ce.plan.coScanKey;
           if (!bndByPlan[pk]) {
             bndByPlan[pk] = [];
@@ -755,16 +1136,21 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
     }
 
     if (bLen > 0) {
+      var liveBnd = (boundaryHandle && boundaryHandle.alive) ? boundaryHandle.view : boundaryBuf;
+      var bndH = (wasm && boundaryHandle && boundaryHandle.alive) ? boundaryHandle : null;
       var kpiDone = false;
       for (i = 0; i < bndPlanKeys.length; ++i) {
         var bKey = bndPlanKeys[i];
         var bList = bndByPlan[bKey];
+        for (var bri = 0; bri < bList.length; ++bri) {
+          if (bList[bri].getSlotArr) bList[bri].slotArr = bList[bri].getSlotArr();
+        }
         var matchKpi = (!kpiDone && kpiBndEntry && kpiBndEntry.plan.coScanKey === bKey) ? kpiBndEntry : null;
         if (bList.length >= 2 || matchKpi) {
-          reduceMultiGroupsIndexed(bList, matchKpi ? matchKpi.buffers : null, bList[0].plan, getNumericColumn, boundaryBuf, bLen, 1);
+          reduceMultiGroupsIndexed(bList, matchKpi ? matchKpi.buffers : null, bList[0].plan, getNumericColumn, liveBnd, bLen, 1, wasm, bndH);
           if (matchKpi) { matchKpi.commit(false); kpiDone = true; }
         } else {
-          reduceGroupedIndexed(bList[0].buffers, bList[0].plan, getNumericColumn, bList[0].slotArr, boundaryBuf, bLen, 1, bList[0].slotCount);
+          reduceGroupedIndexed(bList[0].buffers, bList[0].plan, getNumericColumn, bList[0].slotArr, liveBnd, bLen, 1, bList[0].slotCount, wasm, bndH, bList[0].slotCache, n);
         }
         for (var bi = 0; bi < bList.length; ++bi) {
           bList[bi].commit(false);
@@ -772,11 +1158,17 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
       }
       for (i = 0; i < bndFallback.length; ++i) {
         var bf = bndFallback[i];
-        reduceGroupedIndexed(bf.buffers, bf.plan, getNumericColumn, bf.slotArr, boundaryBuf, bLen, 1, bf.slotCount);
+        var bfSlots = bf.getSlotArr ? bf.getSlotArr() : bf.slotArr;
+        if (bf.isSplitDense) {
+          var bfSplits = bf.getSplitCodes ? bf.getSplitCodes() : bf.splitCodes;
+          reduceSplitDenseIndexed(bf.buffers, bf.plan, getNumericColumn, bfSlots, bfSplits, bf.splitStride, liveBnd, bLen, 1, bf.slotCount, wasm, bndH, bf.slotCache, bf.splitCache, n);
+        } else {
+          reduceGroupedIndexed(bf.buffers, bf.plan, getNumericColumn, bfSlots, liveBnd, bLen, 1, bf.slotCount, wasm, bndH, bf.slotCache, n);
+        }
         bf.commit(false);
       }
       if (kpiBndEntry && !kpiDone) {
-        reduceScalarIndexed(kpiBndEntry.buffers, kpiBndEntry.plan, getNumericColumn, boundaryBuf, bLen, 1);
+        reduceScalarIndexed(kpiBndEntry.buffers, kpiBndEntry.plan, getNumericColumn, liveBnd, bLen, 1, bndH);
         kpiBndEntry.commit(false);
       }
     }
@@ -795,10 +1187,17 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
     info.ensureBuffers();
     applyPrefixToEntry(ce, info.buffers, resolved.fullLo, resolved.fullHi);
     if (resolved.boundaryLen > 0) {
+      var liveBndS = (boundaryHandle && boundaryHandle.alive) ? boundaryHandle.view : boundaryBuf;
+      var bndHS = (wasm && boundaryHandle && boundaryHandle.alive) ? boundaryHandle : null;
       if (ce.slotCount === 1 && !info.slotArr) {
-        reduceScalarIndexed(info.buffers, ce.plan, getNumericColumn, boundaryBuf, resolved.boundaryLen, 1);
+        reduceScalarIndexed(info.buffers, ce.plan, getNumericColumn, liveBndS, resolved.boundaryLen, 1, bndHS);
+      } else if (ce.splitCodes) {
+        var liveSingleSlots = ce.getSlotArr ? ce.getSlotArr() : ce.slotArr;
+        var liveSingleSplits = ce.getSplitCodes ? ce.getSplitCodes() : ce.splitCodes;
+        reduceSplitDenseIndexed(info.buffers, ce.plan, getNumericColumn, liveSingleSlots, liveSingleSplits, ce.splitStride, liveBndS, resolved.boundaryLen, 1, ce.slotCount, wasm, bndHS, ce.slotCache, ce.splitCache, n);
       } else {
-        reduceGroupedIndexed(info.buffers, ce.plan, getNumericColumn, ce.slotArr, boundaryBuf, resolved.boundaryLen, 1, ce.slotCount);
+        var liveSlots = ce.getSlotArr ? ce.getSlotArr() : ce.slotArr;
+        reduceGroupedIndexed(info.buffers, ce.plan, getNumericColumn, liveSlots, liveBndS, resolved.boundaryLen, 1, ce.slotCount, wasm, bndHS, ce.slotCache, n);
       }
     }
     return true;
@@ -809,9 +1208,32 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
     return (resolved.fullHi > resolved.fullLo ? prefixTotalCount[resolved.fullHi] - prefixTotalCount[resolved.fullLo] : 0) + resolved.boundaryLen;
   }
 
+  function dispose() {
+    if (wasm) {
+      cubesByGroup.forEach(function(ce) {
+        if (ce.cubeHandle) {
+          wasm.freeHandle(ce.cubeHandle);
+          ce.cubeHandle = null;
+        }
+      });
+      if (binRowsHandle) {
+        wasm.freeHandle(binRowsHandle);
+        binRowsHandle = null;
+      }
+      if (boundaryHandle) {
+        wasm.freeHandle(boundaryHandle);
+        boundaryHandle = null;
+      }
+    }
+    cubesByGroup.clear();
+    binRows = null;
+    boundaryBuf = null;
+  }
+
   return {
     applyQueryBatch: applyQueryBatch,
     applyQuerySingle: applyQuerySingle,
+    dispose: dispose,
     hasGroup: function(groupRef) { return cubesByGroup.has(groupRef); },
     mode: mode,
     queryCount: queryCount

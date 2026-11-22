@@ -162,7 +162,7 @@ describe("columnar helpers", () => {
       expect(cfWasm.runtimeInfo().wasmEnabled).toBe(true);
       expect(cfJs.runtimeInfo().wasmEnabled).toBe(false);
     } finally {
-      crossfilter.configureRuntime({ wasm: previous.wasmEnabled });
+      crossfilter.configureRuntime({ wasm: previous.wasmMode || previous.wasmEnabled });
     }
   });
 
@@ -264,7 +264,7 @@ describe("columnar helpers", () => {
         cfJs.allFiltered().map((row) => row.total)
       );
     } finally {
-      crossfilter.configureRuntime({ wasm: previous.wasmEnabled });
+      crossfilter.configureRuntime({ wasm: previous.wasmMode || previous.wasmEnabled });
     }
   });
 
@@ -285,7 +285,7 @@ describe("columnar helpers", () => {
       cityDimension.filterExact("A");
       expect(cf.allFiltered().map((row) => row.value)).toEqual([10, 30]);
     } finally {
-      crossfilter.configureRuntime({ wasm: previous.wasmEnabled });
+      crossfilter.configureRuntime({ wasm: previous.wasmMode || previous.wasmEnabled });
     }
   });
 });

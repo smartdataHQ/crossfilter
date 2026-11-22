@@ -1,6 +1,29 @@
+import {
+  createWasmSimdEngine,
+  getWasmSimdLastError,
+  isWasmSimdSupported
+} from './wasm-simd.js';
+
+export var DEFAULT_WASM_THRESHOLD = 16384;
+
 var defaultRuntimeOptions = {
-  wasm: true
+  wasm: 'auto',
+  wasmThreshold: DEFAULT_WASM_THRESHOLD
 };
+
+function normalizeWasmMode(value, fallback) {
+  if (value === 'auto') return 'auto';
+  if (value === true || value === 'on') return 'on';
+  if (value === false || value === 'off') return 'off';
+  return fallback;
+}
+
+function normalizeWasmThreshold(value, fallback) {
+  if (typeof value === 'number' && isFinite(value) && value >= 0) {
+    return Math.floor(value);
+  }
+  return fallback;
+}
 
 var sharedRuntimeState = {
   error: null,
@@ -290,12 +313,26 @@ function getSharedRuntime(enabled) {
   return sharedRuntimeState.runtime;
 }
 
-function currentRuntimeInfo(enabled) {
+function shouldUseSimdEngine(mode, threshold, rowCount, hasEngine) {
+  if (mode === 'off') return false;
+  if (!sharedRuntimeState.supported) return false;
+  if (getWasmSimdLastError()) return false;
+  if (mode === 'on') return true;
+  return isWasmSimdSupported() && (hasEngine || (typeof rowCount === 'number' && rowCount >= threshold));
+}
+
+function currentRuntimeInfo(mode, threshold, rowCount, hasEngine) {
+  var simdErr = getWasmSimdLastError();
+  var errMsg = simdErr || (sharedRuntimeState.error ? String(sharedRuntimeState.error.message || sharedRuntimeState.error) : null);
+  var activeWasm = !errMsg && shouldUseSimdEngine(mode, threshold, rowCount, hasEngine);
   return {
-    active: sharedRuntimeState.runtime && enabled ? 'wasm' : 'js',
-    lastError: sharedRuntimeState.error ? String(sharedRuntimeState.error.message || sharedRuntimeState.error) : null,
-    wasmEnabled: enabled !== false,
-    wasmSupported: sharedRuntimeState.supported
+    active: activeWasm ? 'wasm' : 'js',
+    lastError: errMsg,
+    simdSupported: isWasmSimdSupported(),
+    wasmEnabled: mode !== 'off',
+    wasmMode: mode,
+    wasmSupported: sharedRuntimeState.supported,
+    wasmThreshold: threshold
   };
 }
 
@@ -389,28 +426,65 @@ function maxCodeValue(values) {
 }
 
 export function createWasmRuntimeController(options) {
-  var enabled = options && Object.prototype.hasOwnProperty.call(options, 'wasm')
-    ? options.wasm !== false
-    : defaultRuntimeOptions.wasm !== false;
+  var mode = options && Object.prototype.hasOwnProperty.call(options, 'wasm')
+    ? normalizeWasmMode(options.wasm, defaultRuntimeOptions.wasm)
+    : defaultRuntimeOptions.wasm;
+  var threshold = options && Object.prototype.hasOwnProperty.call(options, 'wasmThreshold')
+    ? normalizeWasmThreshold(options.wasmThreshold, defaultRuntimeOptions.wasmThreshold)
+    : defaultRuntimeOptions.wasmThreshold;
+  var simdEngine = null;
+  var simdInitTried = false;
+  var arenaReserved = false;
   var denseLookupState = {
     marks: new Uint32Array(0),
     version: 1,
     scratch: new Uint32Array(0)
   };
 
-  function configureRuntime(nextOptions) {
-    if (nextOptions && Object.prototype.hasOwnProperty.call(nextOptions, 'wasm')) {
-      enabled = nextOptions.wasm !== false;
+  function configureRuntime(nextOptions, rowCount) {
+    if (nextOptions) {
+      if (Object.prototype.hasOwnProperty.call(nextOptions, 'wasm')) {
+        mode = normalizeWasmMode(nextOptions.wasm, mode);
+      }
+      if (Object.prototype.hasOwnProperty.call(nextOptions, 'wasmThreshold')) {
+        threshold = normalizeWasmThreshold(nextOptions.wasmThreshold, threshold);
+      }
     }
-    return currentRuntimeInfo(enabled);
+    return currentRuntimeInfo(mode, threshold, rowCount || 0, simdEngine !== null);
   }
 
-  function runtimeInfo() {
-    return currentRuntimeInfo(enabled);
+  function runtimeInfo(rowCount) {
+    return currentRuntimeInfo(mode, threshold, rowCount || 0, simdEngine !== null);
+  }
+
+  function getSimdEngine(rowCount) {
+    if (!shouldUseSimdEngine(mode, threshold, rowCount, simdEngine !== null)) {
+      return null;
+    }
+    if (!simdEngine) {
+      if (simdInitTried) return null;
+      simdInitTried = true;
+      simdEngine = createWasmSimdEngine();
+    }
+    if (simdEngine && !arenaReserved && typeof rowCount === 'number' && rowCount >= DEFAULT_WASM_THRESHOLD) {
+      arenaReserved = true;
+      var estBytes = rowCount * 64;
+      if (estBytes > 128 * 1024 * 1024) estBytes = 128 * 1024 * 1024;
+      simdEngine.reserve(estBytes);
+    }
+    return simdEngine;
+  }
+
+  function getExistingSimdEngine() {
+    return simdEngine;
+  }
+
+  function isWasmEnabled() {
+    return mode !== 'off';
   }
 
   function canUseWasmScan() {
-    return !!getSharedRuntime(enabled);
+    return mode !== 'off' && !!getSharedRuntime(true);
   }
 
   function findMatches(codes, targetCodes, maxCodeHint) {
@@ -418,7 +492,8 @@ export function createWasmRuntimeController(options) {
       return new Uint32Array(0);
     }
 
-    var runtime = getSharedRuntime(enabled);
+    var allowLegacyWasm = mode === 'on' || (mode === 'auto' && codes.length >= threshold);
+    var runtime = getSharedRuntime(allowLegacyWasm);
     var maxTargetCode;
 
     if (runtime) {
@@ -459,6 +534,9 @@ export function createWasmRuntimeController(options) {
     canUseWasmScan: canUseWasmScan,
     configureRuntime: configureRuntime,
     findEncodedMatches: findMatches,
+    getExistingSimdEngine: getExistingSimdEngine,
+    getSimdEngine: getSimdEngine,
+    isWasmEnabled: isWasmEnabled,
     runtimeInfo: runtimeInfo
   };
 }
@@ -466,14 +544,19 @@ export function createWasmRuntimeController(options) {
 var defaultRuntimeController = createWasmRuntimeController();
 
 export function configureWasmRuntime(options) {
-  if (options && Object.prototype.hasOwnProperty.call(options, 'wasm')) {
-    defaultRuntimeOptions.wasm = options.wasm !== false;
+  if (options) {
+    if (Object.prototype.hasOwnProperty.call(options, 'wasm')) {
+      defaultRuntimeOptions.wasm = normalizeWasmMode(options.wasm, defaultRuntimeOptions.wasm);
+    }
+    if (Object.prototype.hasOwnProperty.call(options, 'wasmThreshold')) {
+      defaultRuntimeOptions.wasmThreshold = normalizeWasmThreshold(options.wasmThreshold, defaultRuntimeOptions.wasmThreshold);
+    }
   }
-  return defaultRuntimeController.configureRuntime(options);
+  return defaultRuntimeController.configureRuntime(options, 0);
 }
 
 export function getWasmRuntimeInfo() {
-  return defaultRuntimeController.runtimeInfo();
+  return defaultRuntimeController.runtimeInfo(0);
 }
 
 export function canUseWasmScan() {

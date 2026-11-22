@@ -100,6 +100,7 @@ function createWorkerSource(crossfilterUrl, arrowUrl) {
     "        runtime = self.crossfilter.createDashboardRuntime({",
     "          table: table,",
     "          wasm: message.payload.wasm,",
+    "          wasmThreshold: message.payload.wasmThreshold,",
     "          dimensions: message.payload.dimensions,",
     "          groups: message.payload.groups,",
     "          kpis: message.payload.kpis",
@@ -262,7 +263,8 @@ export function createDashboardWorker(options) {
         dimensions: options.dimensions || [],
         groups: options.groups || [],
         kpis: options.kpis || [],
-        wasm: options.wasm !== false
+        wasm: options.wasm === undefined ? "auto" : options.wasm,
+        wasmThreshold: options.wasmThreshold
       };
 
   if (options.arrowBuffer) {

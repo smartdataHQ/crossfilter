@@ -62,14 +62,26 @@ declare namespace crossfilter {
   }
 
   export interface RuntimeOptions {
-    wasm?: boolean;
+    /**
+     * Execution engine policy for the zero-copy WASM-resident 128-bit SIMD engine:
+     * - `'auto'` (default): automatically activates WASM-SIMD when 128-bit SIMD is supported
+     *   and row count reaches `wasmThreshold` (default 16,384), staying on pure JS for tiny datasets.
+     * - `true`: force WASM acceleration for all dataset sizes.
+     * - `false`: force the pure-JS engine for all dataset sizes.
+     */
+    wasm?: boolean | 'auto';
+    /** Row count threshold at which `wasm: 'auto'` activates WASM-SIMD (default: 16384). */
+    wasmThreshold?: number;
   }
 
   export interface RuntimeInfo {
     active: 'js' | 'wasm';
     lastError: string | null;
+    simdSupported?: boolean;
     wasmEnabled: boolean;
+    wasmMode?: 'auto' | 'on' | 'off';
     wasmSupported: boolean;
+    wasmThreshold?: number;
   }
 
   export interface DashboardMetricSpec {
@@ -352,7 +364,8 @@ declare namespace crossfilter {
     kpis?: DashboardMetricSpec[];
     records?: TRecord[];
     table?: ArrowTableLike;
-    wasm?: boolean;
+    wasm?: boolean | 'auto';
+    wasmThreshold?: number;
   }
 
   export interface DashboardWorkerOptions {
@@ -365,7 +378,8 @@ declare namespace crossfilter {
     dimensions?: string[];
     groups?: DashboardGroupSpec[];
     kpis?: DashboardMetricSpec[];
-    wasm?: boolean;
+    wasm?: boolean | 'auto';
+    wasmThreshold?: number;
     workerFactory?: () => Worker;
   }
 

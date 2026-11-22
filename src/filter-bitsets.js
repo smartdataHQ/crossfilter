@@ -384,7 +384,7 @@ function packSetWord(vals, base, valSet) {
   return word >>> 0;
 }
 
-export function createFilterBitsetStore() {
+export function createFilterBitsetStore(getWasmEngine, getExistingWasmEngine) {
   var length = 0;
   var wordCount = 0;
   var active = [];
@@ -392,10 +392,47 @@ export function createFilterBitsetStore() {
   var freeIds = [];
   var dirtyCount = 0;
   var scratchBitsets = [];
+  var scratchWasmPtrs = [];
+
+  function ensureSlotBitset(slot, neededWords) {
+    var req = neededWords < 2 ? 2 : neededWords;
+    var wasm = getWasmEngine ? getWasmEngine() : null;
+    if (wasm) {
+      if (slot._wasmHandle && slot._wasmHandle.alive && slot.bitset && slot.bitset.length >= req) {
+        return slot.bitset;
+      }
+      var nextCap = slot.bitset && slot.bitset.length ? slot.bitset.length : 2;
+      while (nextCap < req) nextCap <<= 1;
+      var onRef = function(v) { slot.bitset = v; };
+      if (slot._wasmHandle && slot._wasmHandle.alive) {
+        var grownH = wasm.reallocU32(slot._wasmHandle, nextCap, slot.bitset ? slot.bitset.length : 0, onRef);
+        if (grownH) {
+          slot._wasmHandle = grownH;
+          slot.bitset = grownH.view;
+          return slot.bitset;
+        }
+      } else {
+        var oldBits = slot.bitset;
+        var freshH = wasm.allocU32(nextCap, onRef);
+        if (freshH) {
+          if (oldBits) {
+            var copyLen = oldBits.length < nextCap ? oldBits.length : nextCap;
+            freshH.view.set(oldBits.subarray(0, copyLen));
+          }
+          slot._wasmHandle = freshH;
+          slot.bitset = freshH.view;
+          return slot.bitset;
+        }
+      }
+    }
+    slot.bitset = ensureWordCapacity(slot.bitset, req);
+    return slot.bitset;
+  }
 
   function allocSlot() {
     var id = freeIds.length ? freeIds.pop() : nextId++;
     return {
+      _wasmHandle: null,
       active: false,
       bitset: null,
       bitsetDirty: false,
@@ -406,6 +443,13 @@ export function createFilterBitsetStore() {
 
   function freeSlot(slot) {
     deactivate(slot);
+    if (slot._wasmHandle) {
+      var wasm = getExistingWasmEngine
+        ? getExistingWasmEngine()
+        : (getWasmEngine ? getWasmEngine() : null);
+      if (wasm) wasm.freeHandle(slot._wasmHandle);
+      slot._wasmHandle = null;
+    }
     slot.bitset = null;
     slot.materialize = null;
     freeIds.push(slot.id);
@@ -455,11 +499,7 @@ export function createFilterBitsetStore() {
 
   function activateForOverwrite(slot) {
     clearDirty(slot);
-    if (wordCount > 0) {
-      slot.bitset = ensureWordCapacity(slot.bitset, wordCount);
-    } else if (!slot.bitset) {
-      slot.bitset = new Uint32Array(2);
-    }
+    ensureSlotBitset(slot, wordCount);
     if (!slot.active) {
       slot.active = true;
       active.push(slot);
@@ -469,11 +509,9 @@ export function createFilterBitsetStore() {
 
   function activateAllOnes(slot) {
     clearDirty(slot);
+    ensureSlotBitset(slot, wordCount);
     if (wordCount > 0) {
-      slot.bitset = ensureWordCapacity(slot.bitset, wordCount);
       fillBitsOnes(slot.bitset, length);
-    } else if (!slot.bitset) {
-      slot.bitset = new Uint32Array(2);
     }
     if (!slot.active) {
       slot.active = true;
@@ -499,7 +537,7 @@ export function createFilterBitsetStore() {
     var i, slot;
     for (i = 0; i < active.length; ++i) {
       slot = active[i];
-      slot.bitset = ensureWordCapacity(slot.bitset, newWordCount);
+      ensureSlotBitset(slot, newWordCount);
       if (newN > oldN) {
         setBitsOnesRange(slot.bitset, oldN, newN);
       }
@@ -554,11 +592,36 @@ export function createFilterBitsetStore() {
     return count;
   }
 
+  function collectOtherBitsetPtrs(ignoreSlot) {
+    var count = 0, i, s;
+    for (i = 0; i < active.length; ++i) {
+      s = active[i];
+      if (s === ignoreSlot) continue;
+      ensureSlotBitset(s, wordCount);
+      if (!s._wasmHandle || !s._wasmHandle.alive) return -1;
+      scratchWasmPtrs[count++] = s._wasmHandle.ptr;
+    }
+    return count;
+  }
+
   // Returns -1 if no active filters apply (all rows active), otherwise number of active rows written to out.
-  function extractActive(out, ignoreSlot) {
+  function extractActive(out, ignoreSlot, outHandle) {
     ensureMaterialized(ignoreSlot);
     var activeLen = active.length;
     if (activeLen === 0) return -1;
+    var wasm = getWasmEngine ? getWasmEngine() : null;
+    if (wasm && wordCount > 0 && outHandle && outHandle.alive) {
+      var pCount = collectOtherBitsetPtrs(ignoreSlot);
+      if (pCount === 0) return -1;
+      if (pCount > 0) {
+        var outPtr = outHandle.ptr;
+        if (pCount === 1) return wasm.extractActive1(scratchWasmPtrs[0], wordCount, outPtr);
+        if (pCount === 2) return wasm.extractActive2(scratchWasmPtrs[0], scratchWasmPtrs[1], wordCount, outPtr);
+        if (pCount === 3) return wasm.extractActive3(scratchWasmPtrs[0], scratchWasmPtrs[1], scratchWasmPtrs[2], wordCount, outPtr);
+        var wRes = wasm.extractActiveN(scratchWasmPtrs, pCount, wordCount, outPtr);
+        if (wRes >= 0) return wRes;
+      }
+    }
     if (ignoreSlot == null) {
       if (wordCount === 0) return 0;
       if (activeLen === 1) return extractClz1(active[0].bitset, wordCount, out);
@@ -577,11 +640,24 @@ export function createFilterBitsetStore() {
   }
 
   // Writes excluded row indices to `out` and returns excluded count (0 if no active filters).
-  function extractExcluded(out, ignoreSlot) {
+  function extractExcluded(out, ignoreSlot, outHandle) {
     ensureMaterialized(ignoreSlot);
     var activeLen = active.length;
     if (activeLen === 0 || wordCount === 0) return 0;
     var tMask = tailMaskFor(length);
+    var wasm = getWasmEngine ? getWasmEngine() : null;
+    if (wasm && outHandle && outHandle.alive) {
+      var pCount = collectOtherBitsetPtrs(ignoreSlot);
+      if (pCount === 0) return 0;
+      if (pCount > 0) {
+        var outPtr = outHandle.ptr;
+        if (pCount === 1) return wasm.extractExcl1(scratchWasmPtrs[0], wordCount, tMask, outPtr);
+        if (pCount === 2) return wasm.extractExcl2(scratchWasmPtrs[0], scratchWasmPtrs[1], wordCount, tMask, outPtr);
+        if (pCount === 3) return wasm.extractExcl3(scratchWasmPtrs[0], scratchWasmPtrs[1], scratchWasmPtrs[2], wordCount, tMask, outPtr);
+        var wRes = wasm.extractExclN(scratchWasmPtrs, pCount, wordCount, tMask, outPtr);
+        if (wRes >= 0) return wRes;
+      }
+    }
     if (ignoreSlot == null) {
       if (activeLen === 1) return extractExclClz1(active[0].bitset, wordCount, tMask, out);
       if (activeLen === 2) return extractExclClz2(active[0].bitset, active[1].bitset, wordCount, tMask, out);
@@ -602,6 +678,18 @@ export function createFilterBitsetStore() {
     var activeLen = active.length;
     if (activeLen === 0) return length;
     if (wordCount === 0) return 0;
+    var wasm = getWasmEngine ? getWasmEngine() : null;
+    if (wasm) {
+      var pCount = collectOtherBitsetPtrs(ignoreSlot);
+      if (pCount === 0) return length;
+      if (pCount > 0) {
+        if (pCount === 1) return wasm.countPop1(scratchWasmPtrs[0], wordCount);
+        if (pCount === 2) return wasm.countPop2(scratchWasmPtrs[0], scratchWasmPtrs[1], wordCount);
+        if (pCount === 3) return wasm.countPop3(scratchWasmPtrs[0], scratchWasmPtrs[1], scratchWasmPtrs[2], wordCount);
+        var wRes = wasm.countPopN(scratchWasmPtrs, pCount, wordCount);
+        if (wRes >= 0) return wRes;
+      }
+    }
     if (ignoreSlot == null) {
       if (activeLen === 1) return countPop1(active[0].bitset, wordCount);
       if (activeLen === 2) return countPop2(active[0].bitset, active[1].bitset, wordCount);
@@ -775,7 +863,7 @@ export function createFilterBitsetStore() {
   // Fast overwrite writers (no deltas required).
   // mode: 0=allZero, 1=exactCode(argA), 2=markedCodes(argA=marks, argB=markVersion),
   //       3=numExact(argA), 4=numRange(argA=lo, argB=hi), 5=numSet(argA=Set)
-  function writePredicateNoDelta(slot, mode, source, argA, argB) {
+  function writePredicateNoDelta(slot, mode, source, argA, argB, sourceCache) {
     var bits = activateForOverwrite(slot);
     var n = length;
     var fullWords = n >>> 5;
@@ -785,6 +873,44 @@ export function createFilterBitsetStore() {
     if (mode === 0) {
       if (wordCount > 0) bits.fill(0, 0, wordCount);
       return 0;
+    }
+
+    var wasm = getWasmEngine ? getWasmEngine() : null;
+    if (wasm && n > 0 && slot._wasmHandle && slot._wasmHandle.alive) {
+      var bitsPtr = slot._wasmHandle.ptr;
+      if (mode === 1) {
+        var cPtr1 = wasm.ensureU32Ptr(source, n, sourceCache);
+        if (cPtr1 >= 0) {
+          wasm.packExactU32(cPtr1, bitsPtr, n, argA);
+          return -1;
+        }
+      } else if (mode === 2) {
+        var cPtr2 = wasm.ensureU32Ptr(source, n, sourceCache);
+        if (cPtr2 >= 0) {
+          var maxCodes = (sourceCache && sourceCache.codeToValue) ? sourceCache.codeToValue.length : argA.length;
+          if (maxCodes <= 128) {
+            wasm.packBitmask128U32(cPtr2, argA, argB, bitsPtr, n);
+            return -1;
+          }
+          var mPtr2 = wasm.ensureMarksPtr(argA);
+          if (mPtr2 >= 0) {
+            wasm.packMarkedU32(cPtr2, mPtr2, argB, bitsPtr, n);
+            return -1;
+          }
+        }
+      } else if (mode === 3 && sourceCache) {
+        var vPtr3 = wasm.ensureF64Ptr(sourceCache, n);
+        if (vPtr3 >= 0) {
+          return wasm.packExactF64(vPtr3, bitsPtr, n, argA);
+        }
+      } else if (mode === 4 && sourceCache) {
+        var vPtr4 = wasm.ensureF64Ptr(sourceCache, n);
+        if (vPtr4 >= 0) {
+          return wasm.packRangeF64(vPtr4, bitsPtr, n, argA, argB);
+        }
+      }
+      // Refresh bits in case ensure* grew memory before falling back to JS
+      bits = slot.bitset;
     }
 
     if (mode === 1) {

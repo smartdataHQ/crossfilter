@@ -6,35 +6,36 @@
 [![license](https://img.shields.io/npm/l/crossfilter3.svg)](LICENSE)
 ![types](https://img.shields.io/badge/TypeScript-included-3178c6.svg)
 ![formats](https://img.shields.io/badge/module-ESM%20%7C%20CJS%20%7C%20UMD-4c1.svg)
-![size](https://img.shields.io/badge/min%2Bgzip-~64%20kB-informational.svg)
+![size](https://img.shields.io/badge/min%2Bgzip-~81%20kB-informational.svg)
 
-`crossfilter3` builds on [crossfilter2](https://github.com/crossfilter/crossfilter) and re-engineers the core for modern columnar analytics and interactive dashboards. It delivers **sub-millisecond multi-chart cross-filtering** up to 1M+ rows, **60fps range brushing**, **zero row-object materialization**, **unlimited dimensions** (removing the 32-dimension cap), and a **streaming Apache Arrow Web Worker** — while keeping 100% compatibility with the classic crossfilter API.
+`crossfilter3` builds on [crossfilter2](https://github.com/crossfilter/crossfilter) and re-engineers the core for modern columnar analytics and interactive dashboards. It delivers **1 ms multi-chart cross-filtering** at 1M rows via an **automatic zero-copy WebAssembly 128-bit SIMD engine**, **sub-millisecond 60fps range brushing**, **zero row-object materialization**, **unlimited dimensions** (removing the 32-dimension cap), and a **streaming Apache Arrow Web Worker** — while keeping 100% compatibility with the classic crossfilter API.
 
 ## Why crossfilter3?
 
-- **Sub-millisecond interactive queries at 100K–1M+ rows** — multi-chart clicks run in `0.4–2.6 ms`, clearing filters takes `0.23 ms`, discrete brushing runs at `< 0.03 ms/frame`, and continuous float brushing runs at `0.39 ms/frame` steady-state at 1M rows.
-- **Zero-copy columnar ingest & unlimited dimensions** — ingest TypedArrays, Apache Arrow tables/IPC streams, or plain JS arrays without allocating row objects; per-dimension 1-bit bitsets remove crossfilter2's 32-dimension limit.
-- **Declarative dashboard runtime** — configure KPIs (`count`, `sum`, `avg`, `avgNonZero`, `ratio`), grouped charts, time bucketing, split-field breakdowns, top-K group queries, bounds, and paged columnar rows in a single `query()` call.
+- **Automatic zero-copy WASM-SIMD acceleration (`wasm: 'auto'`)** — stays on lightweight pure JS for small datasets (`< 16,384` rows, zero WASM compile or memory overhead) and automatically activates a WASM-resident 128-bit SIMD engine (`80` inline kernels, zero external `.wasm` fetch) at `≥ 16,384` rows — including seamless mid-session promotion during streaming growth.
+- **1 ms interactive queries at 1M rows** — single-dim clicks run in `0.35 ms` (100K) / `1.04 ms` (1M), clearing filters takes `0.24 ms`, 2-dim `rowCount()` runs in `0.24 ms`, discrete brushing runs at `0.028 ms/frame`, and 60-frame continuous float brushing averages `0.33 ms/frame` (including cube build) at 1M rows.
+- **Zero-copy columnar ingest & unlimited dimensions** — ingest TypedArrays, Apache Arrow tables/IPC streams (with zero-copy Arrow Dictionary merging across streaming batches), or plain JS arrays without allocating row objects; per-dimension 1-bit bitsets remove crossfilter2's 32-dimension limit.
+- **Declarative dashboard runtime** — configure KPIs (`count`, `sum`, `avg`, `avgNonZero`, `ratio`), grouped charts, time bucketing, split-field breakdowns (including Falcon-accelerated split-chart brushing), top-K group queries, cached unfiltered bounds, and paged columnar rows in a single `query()` call.
 - **Non-blocking Arrow IPC Web Worker** — streams, decodes, joins lookup tables, and emits progressive partial snapshots off the main thread, returning Transferable TypedArray buffers zero-copy.
-- **Drop-in `crossfilter2` compatible** — existing `cf.dimension()`, `group()`, and `reduce()` code works unchanged, with bundled TypeScript definitions (`index.d.ts`) and ESM, CommonJS, and UMD builds (~64 kB min+gzip).
+- **Drop-in `crossfilter2` compatible** — existing `cf.dimension()`, `group()`, and `reduce()` code works unchanged, with bundled TypeScript definitions (`index.d.ts`) and ESM, CommonJS, and UMD builds (~81 kB min+gzip).
 
 ## Performance at a glance
 
-Measured on Node.js v22 using the built `crossfilter.cjs` bundle on a multi-chart dashboard (**6 groups × 4 metrics**: `count`, `sum(revenue)`, `sum(cost)`, `ratio(clicks, impressions)` + KPIs; 5,000 SKUs, 365 days, and continuous floats):
+Measured on Node.js v22 using the built `crossfilter.cjs` bundle with default `wasm: 'auto'` on a multi-chart dashboard (**6 groups × 4 metrics**: `count`, `sum(revenue)`, `sum(cost)`, `ratio(clicks, impressions)` + KPIs; 5,000 SKUs, 365 days, and continuous floats):
 
 | Workload | 100K rows | 1M rows | How it stays fast |
 | --- | ---: | ---: | --- |
-| Build + initial snapshot (6 dims, 6 groups) | **12.2 ms** | **108.7 ms** | Columnar dictionary encoding + AoS shared-scan |
-| Build + initial snapshot (20 dims, 4 groups) | **5.9 ms** | **59.7 ms** | Lazy filter-only dims (0 CPU / 0 bytes until used) |
-| Single-dim click (10% active) + full snapshot | **0.44 ms** | **2.63 ms** | 1-bit `clz32` sparse scan + multi-group co-scan |
-| Clear filter → 100% + full snapshot | **0.23 ms** | **0.23 ms** | Copy-on-Write unfiltered snapshot restore (`O(slots)`) |
-| High-selectivity 95% (`in` 19/20) + clear | **0.68 ms** | **2.68 ms** | Complement subtraction (scans only 5% excluded rows) |
-| Low-selectivity 0.5% (2 active dims) + clear | **0.78 ms** | **3.83 ms** | 1-bit `AND` + `clz32` extraction + shared-scan |
-| `rowCount()` alone / with 2-dim filter update | **0.01 / 0.18 ms** | **0.05 / 1.72 ms** | SWAR `popcount32` over 1-bit filter words |
-| Discrete range brush (steady-state per frame) | **0.026 ms/f** | **0.021 ms/f** | Falcon 1D prefix-sum cube (`O(slots)`, 0 row scans) |
-| Continuous float brush (steady-state / 60f avg) | **0.20 / 0.26 ms/f** | **0.39 / 1.61 ms/f** | Falcon 256-bin quantile prefix cube + CSR boundary bins |
+| Build + initial snapshot (6 dims, 6 groups) | **10.0 ms** | **115.1 ms** | Fast numeric dict encoder + WASM-SIMD AoS shared-scan |
+| Build + initial snapshot (20 dims, 4 groups) | **5.5 ms** | **55.9 ms** | Lazy filter-only dims (0 CPU / 0 bytes until used) |
+| Single-dim click (10% active) + full snapshot | **0.35 ms** | **1.04 ms** | `i32x4` SIMD bitset packing + `v128` sparse extract + co-scan |
+| Clear filter → 100% + full snapshot | **0.25 ms** | **0.24 ms** | Copy-on-Write unfiltered snapshot restore (`O(slots)`) |
+| High-selectivity 95% (`in` 19/20) + clear | **0.63 ms** | **1.56 ms** | `i8x16.swizzle` 128-bit LUT + complement subtraction (`f64x2`) |
+| Low-selectivity 0.5% (2 active dims) + clear | **0.58 ms** | **1.65 ms** | `v128.and` + `v128.any_true` zero-skip + `i64.ctz` + co-scan |
+| `rowCount()` with 2-dim filter update | **0.032 ms** | **0.24 ms** | WASM SIMD `v128.and` + `i8x16.popcnt` over 1-bit words |
+| Discrete range brush (60f avg / steady-state) | **0.078 / 0.024 ms/f** | **0.21 / 0.028 ms/f** | WASM-SIMD Falcon prefix-sum cube (`f64x2.sub`, 0 row scans) |
+| Continuous float brush (60f avg incl. cube build) | **0.055 ms/f** | **0.33 ms/f** | O(1) arithmetic / quantile bins + WASM-SIMD Falcon + CSR |
 
-> Compared to pre-columnar `crossfilter3@3.0.3` on the exact same 100K-row suite (identical numeric digests), single/multi-dim clicks are **190×–605× faster**, clear-to-100% is **451× faster**, dashboard init is **13×–27× faster**, and discrete brushing is **120× faster** (over 1,000× faster at 1M rows). See [Under the hood](#under-the-hood) for architecture and memory details.
+> At 1M rows, `v3.3.0`'s automatic WASM-SIMD engine is **2.5× faster** on clicks, **2.3× faster** on 2-dim queries, **7.1× faster** on `rowCount()`, **4.9× faster** on 60-frame continuous brushing, and **4.3× faster** on split-chart brushing than `v3.2.1` pure JS (with identical numeric digests). Compared to pre-columnar `crossfilter3@3.0.3`, clicks are **300×–800× faster** and brushing is over **1,000× faster**. See [Under the hood](#under-the-hood) for architecture and memory details.
 
 ## Installation
 
@@ -312,11 +313,12 @@ runtime.appendArrowTable(nextArrowTable);
 | `dimensions` | `string[]` | `[]` | Filterable field names (group fields are added automatically) |
 | `groups` | `DashboardGroupSpec[]` | `[]` | Declarative group-by specs (see below) |
 | `kpis` | `DashboardMetricSpec[]` | `[]` | Global aggregate metric specs (see below) |
-| `wasm` | `boolean` | `true` | Enable inline WASM filter acceleration where applicable |
+| `wasm` | `'auto' \| boolean` | `'auto'` | `'auto'` activates zero-copy WASM-SIMD at `≥ wasmThreshold` rows when 128-bit SIMD is supported; `true` forces WASM; `false` forces pure JS |
+| `wasmThreshold` | `number` | `16384` | Row threshold at which `wasm: 'auto'` activates WASM-SIMD (latched once active) |
 
 ### `createStreamingDashboardWorker(options)`
 
-Accepts `dimensions`, `groups`, `kpis`, and `wasm` above, plus:
+Accepts `dimensions`, `groups`, `kpis`, `wasm`, and `wasmThreshold` above, plus:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -399,7 +401,7 @@ All methods below exist on both `DashboardRuntime` (synchronous return) and `Asy
 | `append(records)` | Append JS row objects and return new dataset size *(sync also exposes `appendColumns`, `appendArrowTable`)* |
 | `removeFiltered(selection?)` | Remove `'included'` or `'excluded'` rows and return new dataset size |
 | `createGroup(spec)` / `disposeGroup(id)` | Add or remove a group dynamically at runtime |
-| `runtimeInfo()` | Inspect active runtime acceleration (`{ active, wasmEnabled, wasmSupported, lastError }`) |
+| `runtimeInfo()` | Inspect active runtime acceleration (`{ active, wasmMode, wasmEnabled, wasmThreshold, simdSupported, wasmSupported, lastError }`) |
 | `dispose()` | Release listeners/caches (and terminate the Web Worker for async runtimes) |
 | `ready` / `on(event, fn)` *(streaming worker)* | Promise resolving on load complete; subscribe to `'progress'`, `'snapshot'`, `'ready'`, `'error'` |
 
@@ -425,11 +427,12 @@ UI / Charts (renders snapshots & columnar row slices only)
 
 ### Key engine optimizations
 
-1. **1-bit columnar filter bitsets** — Each *active* filter owns a packed `Uint32Array` (1 bit/row, bit `1` = included); clearing a filter is `O(1)`. Sparse row extraction uses `Math.clz32` bit-scanning, `rowCount()` uses branchless SWAR `popcount32`, and there is **no 32-dimension limit**.
-2. **Copy-on-Write unfiltered cache + complement subtraction** — Unfiltered group buffers are cached copy-on-write (zero copy during unfiltered streaming appends). Clearing back to 100% is an `O(slots)` restore. When `> 50%` of rows remain active, groups restore the unfiltered cache and subtract only excluded rows, guarded against floating-point cancellation (`abs(v) > 1e12`) and with exact empty-slot zeroing so zero-row buckets never leak FP dust or ghost split keys.
-3. **Interleaved AoS buffers + multi-group co-scan** — All metrics for a group slot live contiguously on one cache line in a single `Float64Array`. Dirty groups sharing a metric plan are reduced together (up to 5 groups + KPI per pass) through small specialized leaf kernels for fast V8 JIT tier-up.
-4. **Lazy filter-only dimensions** — Declared filter dimensions on columnar data defer dictionary/numeric indexing across init, snapshots, appends, and `dispose()`, materializing transparently on first real access.
-5. **Falcon-style prefix-sum brush cache** — Activates automatically on the 2nd consecutive `filterRange`/`filterExact` on the same dimension while other filters stay fixed (0 overhead on single clicks). Discrete dimensions (`≤ 2,048` unique values) answer in `O(slots)` with 0 row scans; continuous float dimensions use 256-bin quantile prefix cubes + CSR boundary bins with deferred bitset materialization.
+1. **Zero-copy WASM-resident 128-bit SIMD engine (`wasm: 'auto'`)** — `src/wasm-simd.js` compiles an inline, zero-dependency WebAssembly module (80 kernels; runtime SIMD probe with scalar fallback) whose linear memory arena holds column codes, filter bitsets, metric accumulators, and Falcon prefix cubes directly so JS never copies data per query. In default `'auto'` mode, datasets below `16,384` rows stay on pure JS (0 WASM compile/memory cost); datasets at `≥ 16,384` rows (or streaming datasets that grow past the threshold) seamlessly promote existing columns, bitsets, and metric buffers into the WASM arena and latch on. Pass `wasm: true`, `wasm: false`, or `wasmThreshold` per instance or globally via `crossfilter.configureRuntime(...)`.
+2. **1-bit columnar filter bitsets** — Each *active* filter owns a packed `Uint32Array` (1 bit/row, bit `1` = included); clearing a filter is `O(1)` and there is **no 32-dimension limit**. Filter packing uses `i32x4.eq`, `i8x16.swizzle` 128-bit lookup tables (for `≤ 128` distinct codes), and `f64x2` range predicates; sparse extraction uses `v128.any_true` 128-bit zero-skip + `i64.ctz` (JS fallback: `Math.clz32`); `rowCount()` uses `v128.and` + `i8x16.popcnt` (JS fallback: SWAR `popcount32`).
+3. **Copy-on-Write unfiltered cache, incremental streaming & complement subtraction** — Unfiltered group buffers are cached copy-on-write and extended incrementally on unfiltered streaming appends (only new rows `[oldN..newN)` are scanned). Clearing back to 100% is an `O(slots)` restore. When `> 50%` of rows remain active, groups restore the unfiltered cache and subtract only excluded rows (`f64x2.sub`), guarded against floating-point cancellation (`abs(v) > 1e12`) and with exact empty-slot zeroing.
+4. **Interleaved AoS buffers + multi-group co-scan** — All metrics for a group slot live contiguously on one cache line in a single `Float64Array`. Dirty groups sharing a metric plan are reduced together (up to 5 groups + KPI per pass) through specialized WASM-SIMD (`f64x2.add`/`sub`) and V8-friendly JS leaf kernels.
+5. **Lazy filter-only dimensions & zero-copy Arrow ingest** — Declared filter dimensions on columnar data defer dictionary/numeric indexing across init, snapshots, appends, and `dispose()`. Streaming Arrow Dictionary columns merge dictionary tables zero-copy across coalesced batches without decoding strings, and numeric columns use a step-aligned dense LUT + IEEE-754 bit-hashed dictionary encoder.
+6. **End-to-end Falcon prefix-sum brush cache** — Activates automatically on the 2nd consecutive `filterRange`/`filterExact` on the same dimension while other filters stay fixed (0 overhead on single clicks), supporting both standard and dense `splitField` groups. Discrete dimensions (`≤ 2,048` unique values) answer in `O(slots)` with 0 row scans; continuous float dimensions use O(1) arithmetic / clipped-uniform binning (with IQR skew guard + quantile fallback), WASM-SIMD cube construction (`falconCube0..6`), `f64x2` prefix sums/slice subtraction, and CSR boundary bins.
 
 ### Memory footprint
 
@@ -453,7 +456,7 @@ UI / Charts (renders snapshots & columnar row slices only)
 
 ```bash
 npm install
-npm test                # Vitest suite (684 tests incl. differential fuzzing) + ESLint on src/
+npm test                # Vitest suite (698 tests incl. WASM-SIMD & differential fuzzing) + ESLint on src/
 npm run build           # Rollup -> crossfilter.js, crossfilter.cjs, crossfilter.min.js
 npm run benchmark       # Built-in 100K classic crossfilter benchmark
 npm run benchmark:arrow # Arrow ingest & columnar benchmark

@@ -1,11 +1,11 @@
-// https://github.com/smartdataHQ/crossfilter v3.2.1 Copyright 2026 Mike Bostock
+// https://github.com/smartdataHQ/crossfilter v3.3.0 Copyright 2026 Mike Bostock
 (function (global, factory) {
   typeof exports === 'object' && typeof module !== 'undefined' ? module.exports = factory() :
   typeof define === 'function' && define.amd ? define(factory) :
   (global = typeof globalThis !== 'undefined' ? globalThis : global || self, global.crossfilter = factory());
 })(this, (function () { 'use strict';
 
-  let array8 = arrayUntyped,
+  var array8 = arrayUntyped,
       array16 = arrayUntyped,
       array32 = arrayUntyped,
       arrayLengthen = arrayLengthenUntyped,
@@ -51,181 +51,12 @@
     return array;
   }
 
-  // An arbitrarily-wide array of bitmasks
-  function bitarray(n) {
-    var cap = n < 64 ? 64 : n;
-    this.length = n;
-    this.capacity = cap;
-    this.subarrays = 1;
-    this.width = 8;
-    this.masks = {
-      0: 0
-    };
-
-    this[0] = array8(cap);
-  }
-
-  bitarray.prototype.lengthen = function(n) {
-    if (n > this.capacity) {
-      var nextCap = this.capacity || 64;
-      while (nextCap < n) nextCap <<= 1;
-      var i, len;
-      for (i = 0, len = this.subarrays; i < len; ++i) {
-        this[i] = arrayLengthen(this[i], nextCap);
-      }
-      this.capacity = nextCap;
-    }
-    this.length = n;
-  };
-
-  // Reserve a new bit index in the array, returns {offset, one}
-  bitarray.prototype.add = function() {
-    var m, w, one, i, len;
-
-    for (i = 0, len = this.subarrays; i < len; ++i) {
-      m = this.masks[i];
-      w = this.width - (32 * i);
-      // isolate the rightmost zero bit and return it as an unsigned int of 32 bits, if NaN or -1, return a 0 
-      one = (~m & (m + 1)) >>> 0;
-
-      if (w >= 32 && !one) {
-        continue;
-      }
-
-      if (w < 32 && (one & (1 << w))) {
-        // widen this subarray
-        this[i] = arrayWiden(this[i], w <<= 1);
-        this.width = 32 * i + w;
-      }
-
-      this.masks[i] |= one;
-
-      return {
-        offset: i,
-        one: one
-      };
-    }
-
-    // add a new subarray
-    this[this.subarrays] = array8(this.capacity);
-    this.masks[this.subarrays] = 1;
-    this.width += 8;
-    return {
-      offset: this.subarrays++,
-      one: 1
-    };
-  };
-
-  // Copy record from index src to index dest
-  bitarray.prototype.copy = function(dest, src) {
-    var i, len;
-    for (i = 0, len = this.subarrays; i < len; ++i) {
-      this[i][dest] = this[i][src];
-    }
-  };
-
-  // Truncate the array to the given length
-  bitarray.prototype.truncate = function(n) {
-    var i, len;
-    for (i = 0, len = this.subarrays; i < len; ++i) {
-      if (typeof this[i].fill === "function") {
-        this[i].fill(0, n, this.length);
-      } else {
-        for (var j = this.length - 1; j >= n; j--) {
-          this[i][j] = 0;
-        }
-      }
-    }
-    this.length = n;
-  };
-
-  // Checks that all bits for the given index are 0
-  bitarray.prototype.zero = function(n) {
-    if (this.subarrays === 1) {
-      return !this[0][n];
-    }
-    var i, len;
-    for (i = 0, len = this.subarrays; i < len; ++i) {
-      if (this[i][n]) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  // Checks that all bits for the given index are 0 except for possibly one
-  bitarray.prototype.zeroExcept = function(n, offset, zero) {
-    if (this.subarrays === 1) {
-      var mask = this[0][n];
-      return !(offset === 0 ? mask & zero : mask);
-    }
-    var i, len;
-    for (i = 0, len = this.subarrays; i < len; ++i) {
-      if (i === offset ? this[i][n] & zero : this[i][n]) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  // Checks that all bits for the given index are 0 except for the specified mask.
-  // The mask should be an array of the same size as the filter subarrays width.
-  bitarray.prototype.zeroExceptMask = function(n, mask) {
-    if (this.subarrays === 1) {
-      return !(this[0][n] & mask[0]);
-    }
-    var i, len;
-    for (i = 0, len = this.subarrays; i < len; ++i) {
-      if (this[i][n] & mask[i]) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  // Checks that only the specified bit is set for the given index
-  bitarray.prototype.only = function(n, offset, one) {
-    if (this.subarrays === 1) {
-      return this[0][n] === (offset === 0 ? one : 0);
-    }
-    var i, len;
-    for (i = 0, len = this.subarrays; i < len; ++i) {
-      if (this[i][n] != (i === offset ? one : 0)) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  // Checks that only the specified bit is set for the given index except for possibly one other
-  bitarray.prototype.onlyExcept = function(n, offset, zero, onlyOffset, onlyOne) {
-    if (this.subarrays === 1) {
-      var masked = this[0][n];
-      if (offset === 0) {
-        masked = (masked & zero) >>> 0;
-      }
-      return masked === (onlyOffset === 0 ? onlyOne : 0);
-    }
-    var mask;
-    var i, len;
-    for (i = 0, len = this.subarrays; i < len; ++i) {
-      mask = this[i][n];
-      if (i === offset)
-        mask = (mask & zero) >>> 0;
-      if (mask != (i === onlyOffset ? onlyOne : 0)) {
-        return false;
-      }
-    }
-    return true;
-  };
-
   var xfilterArray = {
     array8: array8,
     array16: array16,
     array32: array32,
     arrayLengthen: arrayLengthen,
-    arrayWiden: arrayWiden,
-    bitarray: bitarray
+    arrayWiden: arrayWiden
   };
 
   const filterExact = (bisect, value) => {
@@ -640,7 +471,7 @@
     return word >>> 0;
   }
 
-  function createFilterBitsetStore() {
+  function createFilterBitsetStore(getWasmEngine, getExistingWasmEngine) {
     var length = 0;
     var wordCount = 0;
     var active = [];
@@ -648,10 +479,47 @@
     var freeIds = [];
     var dirtyCount = 0;
     var scratchBitsets = [];
+    var scratchWasmPtrs = [];
+
+    function ensureSlotBitset(slot, neededWords) {
+      var req = neededWords < 2 ? 2 : neededWords;
+      var wasm = getWasmEngine ? getWasmEngine() : null;
+      if (wasm) {
+        if (slot._wasmHandle && slot._wasmHandle.alive && slot.bitset && slot.bitset.length >= req) {
+          return slot.bitset;
+        }
+        var nextCap = slot.bitset && slot.bitset.length ? slot.bitset.length : 2;
+        while (nextCap < req) nextCap <<= 1;
+        var onRef = function(v) { slot.bitset = v; };
+        if (slot._wasmHandle && slot._wasmHandle.alive) {
+          var grownH = wasm.reallocU32(slot._wasmHandle, nextCap, slot.bitset ? slot.bitset.length : 0, onRef);
+          if (grownH) {
+            slot._wasmHandle = grownH;
+            slot.bitset = grownH.view;
+            return slot.bitset;
+          }
+        } else {
+          var oldBits = slot.bitset;
+          var freshH = wasm.allocU32(nextCap, onRef);
+          if (freshH) {
+            if (oldBits) {
+              var copyLen = oldBits.length < nextCap ? oldBits.length : nextCap;
+              freshH.view.set(oldBits.subarray(0, copyLen));
+            }
+            slot._wasmHandle = freshH;
+            slot.bitset = freshH.view;
+            return slot.bitset;
+          }
+        }
+      }
+      slot.bitset = ensureWordCapacity(slot.bitset, req);
+      return slot.bitset;
+    }
 
     function allocSlot() {
       var id = freeIds.length ? freeIds.pop() : nextId++;
       return {
+        _wasmHandle: null,
         active: false,
         bitset: null,
         bitsetDirty: false,
@@ -662,6 +530,13 @@
 
     function freeSlot(slot) {
       deactivate(slot);
+      if (slot._wasmHandle) {
+        var wasm = getExistingWasmEngine
+          ? getExistingWasmEngine()
+          : (getWasmEngine ? getWasmEngine() : null);
+        if (wasm) wasm.freeHandle(slot._wasmHandle);
+        slot._wasmHandle = null;
+      }
       slot.bitset = null;
       slot.materialize = null;
       freeIds.push(slot.id);
@@ -711,11 +586,7 @@
 
     function activateForOverwrite(slot) {
       clearDirty(slot);
-      if (wordCount > 0) {
-        slot.bitset = ensureWordCapacity(slot.bitset, wordCount);
-      } else if (!slot.bitset) {
-        slot.bitset = new Uint32Array(2);
-      }
+      ensureSlotBitset(slot, wordCount);
       if (!slot.active) {
         slot.active = true;
         active.push(slot);
@@ -725,11 +596,9 @@
 
     function activateAllOnes(slot) {
       clearDirty(slot);
+      ensureSlotBitset(slot, wordCount);
       if (wordCount > 0) {
-        slot.bitset = ensureWordCapacity(slot.bitset, wordCount);
         fillBitsOnes(slot.bitset, length);
-      } else if (!slot.bitset) {
-        slot.bitset = new Uint32Array(2);
       }
       if (!slot.active) {
         slot.active = true;
@@ -755,7 +624,7 @@
       var i, slot;
       for (i = 0; i < active.length; ++i) {
         slot = active[i];
-        slot.bitset = ensureWordCapacity(slot.bitset, newWordCount);
+        ensureSlotBitset(slot, newWordCount);
         if (newN > oldN) {
           setBitsOnesRange(slot.bitset, oldN, newN);
         }
@@ -810,11 +679,36 @@
       return count;
     }
 
+    function collectOtherBitsetPtrs(ignoreSlot) {
+      var count = 0, i, s;
+      for (i = 0; i < active.length; ++i) {
+        s = active[i];
+        if (s === ignoreSlot) continue;
+        ensureSlotBitset(s, wordCount);
+        if (!s._wasmHandle || !s._wasmHandle.alive) return -1;
+        scratchWasmPtrs[count++] = s._wasmHandle.ptr;
+      }
+      return count;
+    }
+
     // Returns -1 if no active filters apply (all rows active), otherwise number of active rows written to out.
-    function extractActive(out, ignoreSlot) {
+    function extractActive(out, ignoreSlot, outHandle) {
       ensureMaterialized(ignoreSlot);
       var activeLen = active.length;
       if (activeLen === 0) return -1;
+      var wasm = getWasmEngine ? getWasmEngine() : null;
+      if (wasm && wordCount > 0 && outHandle && outHandle.alive) {
+        var pCount = collectOtherBitsetPtrs(ignoreSlot);
+        if (pCount === 0) return -1;
+        if (pCount > 0) {
+          var outPtr = outHandle.ptr;
+          if (pCount === 1) return wasm.extractActive1(scratchWasmPtrs[0], wordCount, outPtr);
+          if (pCount === 2) return wasm.extractActive2(scratchWasmPtrs[0], scratchWasmPtrs[1], wordCount, outPtr);
+          if (pCount === 3) return wasm.extractActive3(scratchWasmPtrs[0], scratchWasmPtrs[1], scratchWasmPtrs[2], wordCount, outPtr);
+          var wRes = wasm.extractActiveN(scratchWasmPtrs, pCount, wordCount, outPtr);
+          if (wRes >= 0) return wRes;
+        }
+      }
       if (ignoreSlot == null) {
         if (wordCount === 0) return 0;
         if (activeLen === 1) return extractClz1(active[0].bitset, wordCount, out);
@@ -833,11 +727,24 @@
     }
 
     // Writes excluded row indices to `out` and returns excluded count (0 if no active filters).
-    function extractExcluded(out, ignoreSlot) {
+    function extractExcluded(out, ignoreSlot, outHandle) {
       ensureMaterialized(ignoreSlot);
       var activeLen = active.length;
       if (activeLen === 0 || wordCount === 0) return 0;
       var tMask = tailMaskFor(length);
+      var wasm = getWasmEngine ? getWasmEngine() : null;
+      if (wasm && outHandle && outHandle.alive) {
+        var pCount = collectOtherBitsetPtrs(ignoreSlot);
+        if (pCount === 0) return 0;
+        if (pCount > 0) {
+          var outPtr = outHandle.ptr;
+          if (pCount === 1) return wasm.extractExcl1(scratchWasmPtrs[0], wordCount, tMask, outPtr);
+          if (pCount === 2) return wasm.extractExcl2(scratchWasmPtrs[0], scratchWasmPtrs[1], wordCount, tMask, outPtr);
+          if (pCount === 3) return wasm.extractExcl3(scratchWasmPtrs[0], scratchWasmPtrs[1], scratchWasmPtrs[2], wordCount, tMask, outPtr);
+          var wRes = wasm.extractExclN(scratchWasmPtrs, pCount, wordCount, tMask, outPtr);
+          if (wRes >= 0) return wRes;
+        }
+      }
       if (ignoreSlot == null) {
         if (activeLen === 1) return extractExclClz1(active[0].bitset, wordCount, tMask, out);
         if (activeLen === 2) return extractExclClz2(active[0].bitset, active[1].bitset, wordCount, tMask, out);
@@ -858,6 +765,18 @@
       var activeLen = active.length;
       if (activeLen === 0) return length;
       if (wordCount === 0) return 0;
+      var wasm = getWasmEngine ? getWasmEngine() : null;
+      if (wasm) {
+        var pCount = collectOtherBitsetPtrs(ignoreSlot);
+        if (pCount === 0) return length;
+        if (pCount > 0) {
+          if (pCount === 1) return wasm.countPop1(scratchWasmPtrs[0], wordCount);
+          if (pCount === 2) return wasm.countPop2(scratchWasmPtrs[0], scratchWasmPtrs[1], wordCount);
+          if (pCount === 3) return wasm.countPop3(scratchWasmPtrs[0], scratchWasmPtrs[1], scratchWasmPtrs[2], wordCount);
+          var wRes = wasm.countPopN(scratchWasmPtrs, pCount, wordCount);
+          if (wRes >= 0) return wRes;
+        }
+      }
       if (ignoreSlot == null) {
         if (activeLen === 1) return countPop1(active[0].bitset, wordCount);
         if (activeLen === 2) return countPop2(active[0].bitset, active[1].bitset, wordCount);
@@ -1031,7 +950,7 @@
     // Fast overwrite writers (no deltas required).
     // mode: 0=allZero, 1=exactCode(argA), 2=markedCodes(argA=marks, argB=markVersion),
     //       3=numExact(argA), 4=numRange(argA=lo, argB=hi), 5=numSet(argA=Set)
-    function writePredicateNoDelta(slot, mode, source, argA, argB) {
+    function writePredicateNoDelta(slot, mode, source, argA, argB, sourceCache) {
       var bits = activateForOverwrite(slot);
       var n = length;
       var fullWords = n >>> 5;
@@ -1041,6 +960,44 @@
       if (mode === 0) {
         if (wordCount > 0) bits.fill(0, 0, wordCount);
         return 0;
+      }
+
+      var wasm = getWasmEngine ? getWasmEngine() : null;
+      if (wasm && n > 0 && slot._wasmHandle && slot._wasmHandle.alive) {
+        var bitsPtr = slot._wasmHandle.ptr;
+        if (mode === 1) {
+          var cPtr1 = wasm.ensureU32Ptr(source, n, sourceCache);
+          if (cPtr1 >= 0) {
+            wasm.packExactU32(cPtr1, bitsPtr, n, argA);
+            return -1;
+          }
+        } else if (mode === 2) {
+          var cPtr2 = wasm.ensureU32Ptr(source, n, sourceCache);
+          if (cPtr2 >= 0) {
+            var maxCodes = (sourceCache && sourceCache.codeToValue) ? sourceCache.codeToValue.length : argA.length;
+            if (maxCodes <= 128) {
+              wasm.packBitmask128U32(cPtr2, argA, argB, bitsPtr, n);
+              return -1;
+            }
+            var mPtr2 = wasm.ensureMarksPtr(argA);
+            if (mPtr2 >= 0) {
+              wasm.packMarkedU32(cPtr2, mPtr2, argB, bitsPtr, n);
+              return -1;
+            }
+          }
+        } else if (mode === 3 && sourceCache) {
+          var vPtr3 = wasm.ensureF64Ptr(sourceCache, n);
+          if (vPtr3 >= 0) {
+            return wasm.packExactF64(vPtr3, bitsPtr, n, argA);
+          }
+        } else if (mode === 4 && sourceCache) {
+          var vPtr4 = wasm.ensureF64Ptr(sourceCache, n);
+          if (vPtr4 >= 0) {
+            return wasm.packRangeF64(vPtr4, bitsPtr, n, argA, argB);
+          }
+        }
+        // Refresh bits in case ensure* grew memory before falling back to JS
+        bits = slot.bitset;
       }
 
       if (mode === 1) {
@@ -1426,9 +1383,53 @@
     };
   }
 
-  function ensureMetricBuffers(buffers, plan, required, preserve) {
+  function ensureMetricBuffers(buffers, plan, required, preserve, wasmEngine) {
     var stride = plan.stride;
     var nextCap, nextData, copyLen;
+
+    if (wasmEngine) {
+      if (
+        buffers
+        && buffers.stride === stride
+        && buffers.capacity >= required
+        && buffers._wasmHandle
+        && buffers._wasmHandle.alive
+        && buffers.data.buffer === wasmEngine.memory.buffer
+      ) {
+        return buffers;
+      }
+      if (buffers && buffers.stride === stride && buffers.capacity > 0) {
+        nextCap = buffers.capacity;
+        while (nextCap < required) {
+          nextCap = nextCap < 65536 ? nextCap * 2 : required;
+        }
+      } else {
+        nextCap = required < 64 ? 64 : required;
+      }
+      var outBuf = {
+        _wasmHandle: null,
+        capacity: nextCap,
+        data: null,
+        stride: stride
+      };
+      var onRef = function(v) { outBuf.data = v; };
+      var nextH;
+      if (buffers && buffers._wasmHandle && buffers._wasmHandle.alive) {
+        copyLen = (preserve && buffers.stride === stride && buffers.capacity > 0) ? buffers.capacity * stride : 0;
+        nextH = wasmEngine.reallocF64(buffers._wasmHandle, nextCap * stride, copyLen, onRef);
+      } else {
+        nextH = wasmEngine.allocF64(nextCap * stride, onRef);
+        if (nextH && preserve && buffers && buffers.stride === stride && buffers.capacity > 0) {
+          copyLen = buffers.capacity * stride;
+          nextH.view.set(buffers.data.subarray(0, copyLen));
+        }
+      }
+      if (nextH) {
+        outBuf._wasmHandle = nextH;
+        outBuf.data = nextH.view;
+        return outBuf;
+      }
+    }
 
     if (buffers && buffers.stride === stride && buffers.capacity >= required) {
       return buffers;
@@ -1450,15 +1451,29 @@
     }
 
     return {
+      _wasmHandle: null,
       capacity: nextCap,
       data: nextData,
       stride: stride
     };
   }
 
+  function freeMetricBuffers(buffers, wasmEngine) {
+    if (buffers && buffers._wasmHandle && wasmEngine) {
+      wasmEngine.freeHandle(buffers._wasmHandle);
+      buffers._wasmHandle = null;
+    }
+  }
+
   function zeroMetricBuffers(buffers, slotCount) {
     if (slotCount > 0) {
       buffers.data.fill(0, 0, slotCount * buffers.stride);
+    }
+  }
+
+  function zeroMetricBuffersRange(buffers, startSlot, endSlot) {
+    if (endSlot > startSlot) {
+      buffers.data.fill(0, startSlot * buffers.stride, endSlot * buffers.stride);
     }
   }
 
@@ -1502,39 +1517,39 @@
   }
 
   // ============================================================================
-  // Single-group interleaved AoS leaf kernels (ALL rows 0..n-1)
+  // Single-group interleaved AoS leaf kernels (CONTIGUOUS range startRow..endRow-1)
   // ============================================================================
 
-  function aoCountAll(data, stride, cOff, groupIds, n) {
-    for (var i = 0; i < n; ++i) data[groupIds[i] * stride + cOff] += 1;
+  function aoCountRange(data, stride, cOff, groupIds, startRow, endRow) {
+    for (var i = startRow; i < endRow; ++i) data[groupIds[i] * stride + cOff] += 1;
   }
 
-  function ao1All(data, stride, cOff, o0, groupIds, v0, n) {
+  function ao1Range(data, stride, cOff, o0, groupIds, v0, startRow, endRow) {
     var i, o;
     if (cOff >= 0) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = groupIds[i] * stride;
         data[o + cOff] += 1;
         data[o + o0] += v0[i];
       }
     } else if (stride === 1 && o0 === 0) {
-      for (i = 0; i < n; ++i) data[groupIds[i]] += v0[i];
+      for (i = startRow; i < endRow; ++i) data[groupIds[i]] += v0[i];
     } else {
-      for (i = 0; i < n; ++i) data[groupIds[i] * stride + o0] += v0[i];
+      for (i = startRow; i < endRow; ++i) data[groupIds[i] * stride + o0] += v0[i];
     }
   }
 
-  function ao2All(data, stride, cOff, o0, o1, groupIds, v0, v1, n) {
+  function ao2Range(data, stride, cOff, o0, o1, groupIds, v0, v1, startRow, endRow) {
     var i, o;
     if (cOff >= 0) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = groupIds[i] * stride;
         data[o + cOff] += 1;
         data[o + o0] += v0[i];
         data[o + o1] += v1[i];
       }
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = groupIds[i] * stride;
         data[o + o0] += v0[i];
         data[o + o1] += v1[i];
@@ -1542,10 +1557,10 @@
     }
   }
 
-  function ao3All(data, stride, cOff, o0, o1, o2, groupIds, v0, v1, v2, n) {
+  function ao3Range(data, stride, cOff, o0, o1, o2, groupIds, v0, v1, v2, startRow, endRow) {
     var i, o;
     if (cOff >= 0) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = groupIds[i] * stride;
         data[o + cOff] += 1;
         data[o + o0] += v0[i];
@@ -1553,7 +1568,7 @@
         data[o + o2] += v2[i];
       }
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = groupIds[i] * stride;
         data[o + o0] += v0[i];
         data[o + o1] += v1[i];
@@ -1562,55 +1577,55 @@
     }
   }
 
-  function ao4All(data, stride, cOff, o0, o1, o2, o3, groupIds, v0, v1, v2, v3, n) {
+  function ao4Range(data, stride, cOff, o0, o1, o2, o3, groupIds, v0, v1, v2, v3, startRow, endRow) {
     var i, o;
     if (cOff >= 0) {
-      for (i = 0; i < n; ++i) {
-        o = groupIds[i] * stride;
-        data[o + cOff] += 1;
-        data[o + o0] += v0[i];
-        data[o + o1] += v1[i];
-        data[o + o2] += v2[i];
-        data[o + o3] += v3[i];
-      }
-    } else {
-      for (i = 0; i < n; ++i) {
-        o = groupIds[i] * stride;
-        data[o + o0] += v0[i];
-        data[o + o1] += v1[i];
-        data[o + o2] += v2[i];
-        data[o + o3] += v3[i];
-      }
-    }
-  }
-
-  function ao5All(data, stride, cOff, o0, o1, o2, o3, o4, groupIds, v0, v1, v2, v3, v4, n) {
-    var i, o;
-    if (cOff >= 0) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = groupIds[i] * stride;
         data[o + cOff] += 1;
         data[o + o0] += v0[i];
         data[o + o1] += v1[i];
         data[o + o2] += v2[i];
         data[o + o3] += v3[i];
-        data[o + o4] += v4[i];
       }
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = groupIds[i] * stride;
+        data[o + o0] += v0[i];
+        data[o + o1] += v1[i];
+        data[o + o2] += v2[i];
+        data[o + o3] += v3[i];
+      }
+    }
+  }
+
+  function ao5Range(data, stride, cOff, o0, o1, o2, o3, o4, groupIds, v0, v1, v2, v3, v4, startRow, endRow) {
+    var i, o;
+    if (cOff >= 0) {
+      for (i = startRow; i < endRow; ++i) {
+        o = groupIds[i] * stride;
+        data[o + cOff] += 1;
         data[o + o0] += v0[i];
         data[o + o1] += v1[i];
         data[o + o2] += v2[i];
         data[o + o3] += v3[i];
         data[o + o4] += v4[i];
       }
+    } else {
+      for (i = startRow; i < endRow; ++i) {
+        o = groupIds[i] * stride;
+        data[o + o0] += v0[i];
+        data[o + o1] += v1[i];
+        data[o + o2] += v2[i];
+        data[o + o3] += v3[i];
+        data[o + o4] += v4[i];
+      }
     }
   }
 
-  function ao6All(data, stride, cOff, o0, o1, o2, o3, o4, o5, groupIds, v0, v1, v2, v3, v4, v5, n) {
+  function ao6Range(data, stride, cOff, o0, o1, o2, o3, o4, o5, groupIds, v0, v1, v2, v3, v4, v5, startRow, endRow) {
     var i, o;
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = groupIds[i] * stride;
       if (cOff >= 0) data[o + cOff] += 1;
       data[o + o0] += v0[i];
@@ -1881,32 +1896,32 @@
   // Split-Dense interleaved AoS leaf kernels (ALL & INDEXED)
   // ============================================================================
 
-  function sd1All(data, stride, cOff, o0, pSlots, sCodes, sStride, v0, n) {
+  function sd1Range(data, stride, cOff, o0, pSlots, sCodes, sStride, v0, startRow, endRow) {
     var i, o;
     if (cOff >= 0) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = (pSlots[i] * sStride + sCodes[i]) * stride;
         data[o + cOff] += 1;
         data[o + o0] += v0[i];
       }
     } else if (stride === 1 && o0 === 0) {
-      for (i = 0; i < n; ++i) data[pSlots[i] * sStride + sCodes[i]] += v0[i];
+      for (i = startRow; i < endRow; ++i) data[pSlots[i] * sStride + sCodes[i]] += v0[i];
     } else {
-      for (i = 0; i < n; ++i) data[(pSlots[i] * sStride + sCodes[i]) * stride + o0] += v0[i];
+      for (i = startRow; i < endRow; ++i) data[(pSlots[i] * sStride + sCodes[i]) * stride + o0] += v0[i];
     }
   }
 
-  function sd2All(data, stride, cOff, o0, o1, pSlots, sCodes, sStride, v0, v1, n) {
+  function sd2Range(data, stride, cOff, o0, o1, pSlots, sCodes, sStride, v0, v1, startRow, endRow) {
     var i, o;
     if (cOff >= 0) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = (pSlots[i] * sStride + sCodes[i]) * stride;
         data[o + cOff] += 1;
         data[o + o0] += v0[i];
         data[o + o1] += v1[i];
       }
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = (pSlots[i] * sStride + sCodes[i]) * stride;
         data[o + o0] += v0[i];
         data[o + o1] += v1[i];
@@ -1914,10 +1929,10 @@
     }
   }
 
-  function sd3All(data, stride, cOff, o0, o1, o2, pSlots, sCodes, sStride, v0, v1, v2, n) {
+  function sd3Range(data, stride, cOff, o0, o1, o2, pSlots, sCodes, sStride, v0, v1, v2, startRow, endRow) {
     var i, o;
     if (cOff >= 0) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = (pSlots[i] * sStride + sCodes[i]) * stride;
         data[o + cOff] += 1;
         data[o + o0] += v0[i];
@@ -1925,7 +1940,7 @@
         data[o + o2] += v2[i];
       }
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = (pSlots[i] * sStride + sCodes[i]) * stride;
         data[o + o0] += v0[i];
         data[o + o1] += v1[i];
@@ -1934,10 +1949,10 @@
     }
   }
 
-  function sd4All(data, stride, cOff, o0, o1, o2, o3, pSlots, sCodes, sStride, v0, v1, v2, v3, n) {
+  function sd4Range(data, stride, cOff, o0, o1, o2, o3, pSlots, sCodes, sStride, v0, v1, v2, v3, startRow, endRow) {
     var i, o;
     if (cOff >= 0) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = (pSlots[i] * sStride + sCodes[i]) * stride;
         data[o + cOff] += 1;
         data[o + o0] += v0[i];
@@ -1946,7 +1961,7 @@
         data[o + o3] += v3[i];
       }
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         o = (pSlots[i] * sStride + sCodes[i]) * stride;
         data[o + o0] += v0[i];
         data[o + o1] += v1[i];
@@ -1956,9 +1971,9 @@
     }
   }
 
-  function sd5All(data, stride, cOff, o0, o1, o2, o3, o4, pSlots, sCodes, sStride, v0, v1, v2, v3, v4, n) {
+  function sd5Range(data, stride, cOff, o0, o1, o2, o3, o4, pSlots, sCodes, sStride, v0, v1, v2, v3, v4, startRow, endRow) {
     var i, o;
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = (pSlots[i] * sStride + sCodes[i]) * stride;
       if (cOff >= 0) data[o + cOff] += 1;
       data[o + o0] += v0[i];
@@ -1969,9 +1984,9 @@
     }
   }
 
-  function sd6All(data, stride, cOff, o0, o1, o2, o3, o4, o5, pSlots, sCodes, sStride, v0, v1, v2, v3, v4, v5, n) {
+  function sd6Range(data, stride, cOff, o0, o1, o2, o3, o4, o5, pSlots, sCodes, sStride, v0, v1, v2, v3, v4, v5, startRow, endRow) {
     var i, o;
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       o = (pSlots[i] * sStride + sCodes[i]) * stride;
       if (cOff >= 0) data[o + cOff] += 1;
       data[o + o0] += v0[i];
@@ -2207,11 +2222,11 @@
   // General NaN / >4-field / avgNonZero AoS fallbacks
   // ============================================================================
 
-  function aoGeneralAll(data, stride, plan, getNumericColumn, groupIds, n) {
+  function aoGeneralRange(data, stride, plan, getNumericColumn, groupIds, startRow, endRow) {
     var i, f, col, vals, hasNaN, off, avgOff, pOff, sOff, v, o;
     var cOff = plan.countOffset;
     if (cOff >= 0) {
-      for (i = 0; i < n; ++i) data[groupIds[i] * stride + cOff] += 1;
+      for (i = startRow; i < endRow; ++i) data[groupIds[i] * stride + cOff] += 1;
     }
     var sumFields = plan.sumFields;
     var sumFieldOffs = plan.sumFieldOffs;
@@ -2224,13 +2239,13 @@
       avgOff = sumFieldAvgOffs[f];
       if (avgOff >= 0) {
         if (!hasNaN) {
-          for (i = 0; i < n; ++i) {
+          for (i = startRow; i < endRow; ++i) {
             o = groupIds[i] * stride;
             data[o + off] += vals[i];
             data[o + avgOff] += 1;
           }
         } else {
-          for (i = 0; i < n; ++i) {
+          for (i = startRow; i < endRow; ++i) {
             v = vals[i];
             if (v === v) {
               o = groupIds[i] * stride;
@@ -2240,9 +2255,9 @@
           }
         }
       } else if (!hasNaN) {
-        for (i = 0; i < n; ++i) data[groupIds[i] * stride + off] += vals[i];
+        for (i = startRow; i < endRow; ++i) data[groupIds[i] * stride + off] += vals[i];
       } else {
-        for (i = 0; i < n; ++i) {
+        for (i = startRow; i < endRow; ++i) {
           v = vals[i];
           if (v === v) data[groupIds[i] * stride + off] += v;
         }
@@ -2258,7 +2273,7 @@
       pOff = avgNzPrimOffs[f];
       sOff = avgNzSecOffs[f];
       if (!hasNaN) {
-        for (i = 0; i < n; ++i) {
+        for (i = startRow; i < endRow; ++i) {
           v = vals[i];
           if (v !== 0) {
             o = groupIds[i] * stride;
@@ -2267,7 +2282,7 @@
           }
         }
       } else {
-        for (i = 0; i < n; ++i) {
+        for (i = startRow; i < endRow; ++i) {
           v = vals[i];
           if (v === v && v !== 0) {
             o = groupIds[i] * stride;
@@ -2360,11 +2375,11 @@
     }
   }
 
-  function sdGeneralAll(data, stride, plan, getNumericColumn, pSlots, sCodes, sStride, n) {
+  function sdGeneralRange(data, stride, plan, getNumericColumn, pSlots, sCodes, sStride, startRow, endRow) {
     var i, f, col, vals, hasNaN, off, avgOff, pOff, sOff, v, o;
     var cOff = plan.countOffset;
     if (cOff >= 0) {
-      for (i = 0; i < n; ++i) data[(pSlots[i] * sStride + sCodes[i]) * stride + cOff] += 1;
+      for (i = startRow; i < endRow; ++i) data[(pSlots[i] * sStride + sCodes[i]) * stride + cOff] += 1;
     }
     var sumFields = plan.sumFields;
     var sumFieldOffs = plan.sumFieldOffs;
@@ -2377,13 +2392,13 @@
       avgOff = sumFieldAvgOffs[f];
       if (avgOff >= 0) {
         if (!hasNaN) {
-          for (i = 0; i < n; ++i) {
+          for (i = startRow; i < endRow; ++i) {
             o = (pSlots[i] * sStride + sCodes[i]) * stride;
             data[o + off] += vals[i];
             data[o + avgOff] += 1;
           }
         } else {
-          for (i = 0; i < n; ++i) {
+          for (i = startRow; i < endRow; ++i) {
             v = vals[i];
             if (v === v) {
               o = (pSlots[i] * sStride + sCodes[i]) * stride;
@@ -2393,9 +2408,9 @@
           }
         }
       } else if (!hasNaN) {
-        for (i = 0; i < n; ++i) data[(pSlots[i] * sStride + sCodes[i]) * stride + off] += vals[i];
+        for (i = startRow; i < endRow; ++i) data[(pSlots[i] * sStride + sCodes[i]) * stride + off] += vals[i];
       } else {
-        for (i = 0; i < n; ++i) {
+        for (i = startRow; i < endRow; ++i) {
           v = vals[i];
           if (v === v) data[(pSlots[i] * sStride + sCodes[i]) * stride + off] += v;
         }
@@ -2411,7 +2426,7 @@
       pOff = avgNzPrimOffs[f];
       sOff = avgNzSecOffs[f];
       if (!hasNaN) {
-        for (i = 0; i < n; ++i) {
+        for (i = startRow; i < endRow; ++i) {
           v = vals[i];
           if (v !== 0) {
             o = (pSlots[i] * sStride + sCodes[i]) * stride;
@@ -2420,7 +2435,7 @@
           }
         }
       } else {
-        for (i = 0; i < n; ++i) {
+        for (i = startRow; i < endRow; ++i) {
           v = vals[i];
           if (v === v && v !== 0) {
             o = (pSlots[i] * sStride + sCodes[i]) * stride;
@@ -2533,21 +2548,21 @@
     return cols;
   }
 
-  function coAll0(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, n) {
-    for (var i = 0; i < n; ++i) {
+  function coRange0(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, startRow, endRow) {
+    for (var i = startRow; i < endRow; ++i) {
       d0[s0[i] * stride + cOff] += 1;
       if (count > 1) d1[s1[i] * stride + cOff] += 1;
       if (count > 2) d2[s2[i] * stride + cOff] += 1;
       if (count > 3) d3[s3[i] * stride + cOff] += 1;
       if (count > 4) d4[s4[i] * stride + cOff] += 1;
     }
-    if (kpiData) kpiData[cOff] += n;
+    if (kpiData) kpiData[cOff] += (endRow - startRow);
   }
 
-  function coAll1(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, o0, col0, n) {
+  function coRange1(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, o0, col0, startRow, endRow) {
     var i, o, v0, k0 = 0;
     if (cOff >= 0) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v0 = col0[i]; k0 += v0;
         o = s0[i] * stride; d0[o + cOff] += 1; d0[o + o0] += v0;
         if (count > 1) { o = s1[i] * stride; d1[o + cOff] += 1; d1[o + o0] += v0; }
@@ -2555,9 +2570,9 @@
         if (count > 3) { o = s3[i] * stride; d3[o + cOff] += 1; d3[o + o0] += v0; }
         if (count > 4) { o = s4[i] * stride; d4[o + cOff] += 1; d4[o + o0] += v0; }
       }
-      if (kpiData) { kpiData[cOff] += n; kpiData[o0] += k0; }
+      if (kpiData) { kpiData[cOff] += (endRow - startRow); kpiData[o0] += k0; }
     } else if (stride === 1 && o0 === 0) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v0 = col0[i]; k0 += v0;
         d0[s0[i]] += v0;
         if (count > 1) d1[s1[i]] += v0;
@@ -2567,7 +2582,7 @@
       }
       if (kpiData) kpiData[0] += k0;
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v0 = col0[i]; k0 += v0;
         d0[s0[i] * stride + o0] += v0;
         if (count > 1) d1[s1[i] * stride + o0] += v0;
@@ -2579,9 +2594,9 @@
     }
   }
 
-  function coAll2(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, p0, p1, a0, a1, n) {
+  function coRange2(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, p0, p1, a0, a1, startRow, endRow) {
     var i, o, v0, v1, k0 = 0, k1 = 0, hasC = cOff >= 0;
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       v0 = a0[i]; v1 = a1[i]; k0 += v0; k1 += v1;
       o = s0[i] * stride; if (hasC) d0[o + cOff] += 1; d0[o + p0] += v0; d0[o + p1] += v1;
       if (count > 1) { o = s1[i] * stride; if (hasC) d1[o + cOff] += 1; d1[o + p0] += v0; d1[o + p1] += v1; }
@@ -2589,12 +2604,12 @@
       if (count > 3) { o = s3[i] * stride; if (hasC) d3[o + cOff] += 1; d3[o + p0] += v0; d3[o + p1] += v1; }
       if (count > 4) { o = s4[i] * stride; if (hasC) d4[o + cOff] += 1; d4[o + p0] += v0; d4[o + p1] += v1; }
     }
-    if (kpiData) { if (hasC) kpiData[cOff] += n; kpiData[p0] += k0; kpiData[p1] += k1; }
+    if (kpiData) { if (hasC) kpiData[cOff] += (endRow - startRow); kpiData[p0] += k0; kpiData[p1] += k1; }
   }
 
-  function coAll3(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, q0, q1, q2, b0, b1, b2, n) {
+  function coRange3(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, q0, q1, q2, b0, b1, b2, startRow, endRow) {
     var i, o, v0, v1, v2, k0 = 0, k1 = 0, k2 = 0, hasC = cOff >= 0;
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       v0 = b0[i]; v1 = b1[i]; v2 = b2[i]; k0 += v0; k1 += v1; k2 += v2;
       o = s0[i] * stride; if (hasC) d0[o + cOff] += 1; d0[o + q0] += v0; d0[o + q1] += v1; d0[o + q2] += v2;
       if (count > 1) { o = s1[i] * stride; if (hasC) d1[o + cOff] += 1; d1[o + q0] += v0; d1[o + q1] += v1; d1[o + q2] += v2; }
@@ -2602,13 +2617,13 @@
       if (count > 3) { o = s3[i] * stride; if (hasC) d3[o + cOff] += 1; d3[o + q0] += v0; d3[o + q1] += v1; d3[o + q2] += v2; }
       if (count > 4) { o = s4[i] * stride; if (hasC) d4[o + cOff] += 1; d4[o + q0] += v0; d4[o + q1] += v1; d4[o + q2] += v2; }
     }
-    if (kpiData) { if (hasC) kpiData[cOff] += n; kpiData[q0] += k0; kpiData[q1] += k1; kpiData[q2] += k2; }
+    if (kpiData) { if (hasC) kpiData[cOff] += (endRow - startRow); kpiData[q0] += k0; kpiData[q1] += k1; kpiData[q2] += k2; }
   }
 
-  function coAll4(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, r0, r1, r2, r3, c0, c1, c2, c3, n) {
+  function coRange4(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, r0, r1, r2, r3, c0, c1, c2, c3, startRow, endRow) {
     var i, o, v0, v1, v2, v3, k0 = 0, k1 = 0, k2 = 0, k3 = 0, hasC = cOff >= 0;
     if (hasC && count === 5) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v0 = c0[i]; v1 = c1[i]; v2 = c2[i]; v3 = c3[i];
         k0 += v0; k1 += v1; k2 += v2; k3 += v3;
         o = s0[i] * stride; d0[o + cOff] += 1; d0[o + r0] += v0; d0[o + r1] += v1; d0[o + r2] += v2; d0[o + r3] += v3;
@@ -2618,7 +2633,7 @@
         o = s4[i] * stride; d4[o + cOff] += 1; d4[o + r0] += v0; d4[o + r1] += v1; d4[o + r2] += v2; d4[o + r3] += v3;
       }
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v0 = c0[i]; v1 = c1[i]; v2 = c2[i]; v3 = c3[i];
         k0 += v0; k1 += v1; k2 += v2; k3 += v3;
         o = s0[i] * stride; if (hasC) d0[o + cOff] += 1; d0[o + r0] += v0; d0[o + r1] += v1; d0[o + r2] += v2; d0[o + r3] += v3;
@@ -2628,13 +2643,13 @@
         if (count > 4) { o = s4[i] * stride; if (hasC) d4[o + cOff] += 1; d4[o + r0] += v0; d4[o + r1] += v1; d4[o + r2] += v2; d4[o + r3] += v3; }
       }
     }
-    if (kpiData) { if (hasC) kpiData[cOff] += n; kpiData[r0] += k0; kpiData[r1] += k1; kpiData[r2] += k2; kpiData[r3] += k3; }
+    if (kpiData) { if (hasC) kpiData[cOff] += (endRow - startRow); kpiData[r0] += k0; kpiData[r1] += k1; kpiData[r2] += k2; kpiData[r3] += k3; }
   }
 
-  function coAll5(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, t0, t1, t2, t3, t4, e0, e1, e2, e3, e4, n) {
+  function coRange5(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, t0, t1, t2, t3, t4, e0, e1, e2, e3, e4, startRow, endRow) {
     var i, o, v0, v1, v2, v3, v4, k0 = 0, k1 = 0, k2 = 0, k3 = 0, k4 = 0, hasC = cOff >= 0;
     if (hasC && count === 5) {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v0 = e0[i]; v1 = e1[i]; v2 = e2[i]; v3 = e3[i]; v4 = e4[i];
         k0 += v0; k1 += v1; k2 += v2; k3 += v3; k4 += v4;
         o = s0[i] * stride; d0[o + cOff] += 1; d0[o + t0] += v0; d0[o + t1] += v1; d0[o + t2] += v2; d0[o + t3] += v3; d0[o + t4] += v4;
@@ -2644,7 +2659,7 @@
         o = s4[i] * stride; d4[o + cOff] += 1; d4[o + t0] += v0; d4[o + t1] += v1; d4[o + t2] += v2; d4[o + t3] += v3; d4[o + t4] += v4;
       }
     } else {
-      for (i = 0; i < n; ++i) {
+      for (i = startRow; i < endRow; ++i) {
         v0 = e0[i]; v1 = e1[i]; v2 = e2[i]; v3 = e3[i]; v4 = e4[i];
         k0 += v0; k1 += v1; k2 += v2; k3 += v3; k4 += v4;
         o = s0[i] * stride; if (hasC) d0[o + cOff] += 1; d0[o + t0] += v0; d0[o + t1] += v1; d0[o + t2] += v2; d0[o + t3] += v3; d0[o + t4] += v4;
@@ -2654,12 +2669,12 @@
         if (count > 4) { o = s4[i] * stride; if (hasC) d4[o + cOff] += 1; d4[o + t0] += v0; d4[o + t1] += v1; d4[o + t2] += v2; d4[o + t3] += v3; d4[o + t4] += v4; }
       }
     }
-    if (kpiData) { if (hasC) kpiData[cOff] += n; kpiData[t0] += k0; kpiData[t1] += k1; kpiData[t2] += k2; kpiData[t3] += k3; kpiData[t4] += k4; }
+    if (kpiData) { if (hasC) kpiData[cOff] += (endRow - startRow); kpiData[t0] += k0; kpiData[t1] += k1; kpiData[t2] += k2; kpiData[t3] += k3; kpiData[t4] += k4; }
   }
 
-  function coAll6(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, t0, t1, t2, t3, t4, t5, e0, e1, e2, e3, e4, e5, n) {
+  function coRange6(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, t0, t1, t2, t3, t4, t5, e0, e1, e2, e3, e4, e5, startRow, endRow) {
     var i, o, v0, v1, v2, v3, v4, v5, k0 = 0, k1 = 0, k2 = 0, k3 = 0, k4 = 0, k5 = 0, hasC = cOff >= 0;
-    for (i = 0; i < n; ++i) {
+    for (i = startRow; i < endRow; ++i) {
       v0 = e0[i]; v1 = e1[i]; v2 = e2[i]; v3 = e3[i]; v4 = e4[i]; v5 = e5[i];
       k0 += v0; k1 += v1; k2 += v2; k3 += v3; k4 += v4; k5 += v5;
       o = s0[i] * stride; if (hasC) d0[o + cOff] += 1; d0[o + t0] += v0; d0[o + t1] += v1; d0[o + t2] += v2; d0[o + t3] += v3; d0[o + t4] += v4; d0[o + t5] += v5;
@@ -2668,10 +2683,10 @@
       if (count > 3) { o = s3[i] * stride; if (hasC) d3[o + cOff] += 1; d3[o + t0] += v0; d3[o + t1] += v1; d3[o + t2] += v2; d3[o + t3] += v3; d3[o + t4] += v4; d3[o + t5] += v5; }
       if (count > 4) { o = s4[i] * stride; if (hasC) d4[o + cOff] += 1; d4[o + t0] += v0; d4[o + t1] += v1; d4[o + t2] += v2; d4[o + t3] += v3; d4[o + t4] += v4; d4[o + t5] += v5; }
     }
-    if (kpiData) { if (hasC) kpiData[cOff] += n; kpiData[t0] += k0; kpiData[t1] += k1; kpiData[t2] += k2; kpiData[t3] += k3; kpiData[t4] += k4; kpiData[t5] += k5; }
+    if (kpiData) { if (hasC) kpiData[cOff] += (endRow - startRow); kpiData[t0] += k0; kpiData[t1] += k1; kpiData[t2] += k2; kpiData[t3] += k3; kpiData[t4] += k4; kpiData[t5] += k5; }
   }
 
-  function coScanRunAll(targets, start, count, kpiData, stride, cOff, offs, cols, n) {
+  function coScanRunRange(targets, start, count, kpiData, stride, cOff, offs, cols, startRow, endRow) {
     var fLen = cols.length;
     var d0 = targets[start].buffers.data, s0 = targets[start].slotArr;
     var d1 = count > 1 ? targets[start + 1].buffers.data : null, s1 = count > 1 ? targets[start + 1].slotArr : null;
@@ -2680,19 +2695,19 @@
     var d4 = count > 4 ? targets[start + 4].buffers.data : null, s4 = count > 4 ? targets[start + 4].slotArr : null;
 
     if (fLen === 0 && cOff >= 0) {
-      coAll0(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, n);
+      coRange0(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, startRow, endRow);
     } else if (fLen === 1) {
-      coAll1(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], cols[0], n);
+      coRange1(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], cols[0], startRow, endRow);
     } else if (fLen === 2) {
-      coAll2(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], cols[0], cols[1], n);
+      coRange2(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], cols[0], cols[1], startRow, endRow);
     } else if (fLen === 3) {
-      coAll3(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], cols[0], cols[1], cols[2], n);
+      coRange3(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], cols[0], cols[1], cols[2], startRow, endRow);
     } else if (fLen === 4) {
-      coAll4(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], offs[3], cols[0], cols[1], cols[2], cols[3], n);
+      coRange4(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], offs[3], cols[0], cols[1], cols[2], cols[3], startRow, endRow);
     } else if (fLen === 5) {
-      coAll5(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], cols[0], cols[1], cols[2], cols[3], cols[4], n);
+      coRange5(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], cols[0], cols[1], cols[2], cols[3], cols[4], startRow, endRow);
     } else if (fLen === 6) {
-      coAll6(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], offs[5], cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], n);
+      coRange6(d0, s0, d1, s1, d2, s2, d3, s3, d4, s4, count, kpiData, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], offs[5], cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], startRow, endRow);
     }
   }
 
@@ -2959,29 +2974,109 @@
     }
   }
 
-  function reduceMultiGroupsAll(targets, kpiBuffers, plan, getNumericColumn, n) {
-    var cols = resolveFastColumns(plan, getNumericColumn);
-    var i;
-    if (!cols) {
-      for (i = 0; i < targets.length; ++i) {
-        reduceGroupedAll(targets[i].buffers, plan, getNumericColumn, targets[i].slotArr, n, targets[i].slotCount);
-      }
-      if (kpiBuffers) {
-        reduceScalarAll(kpiBuffers, plan, getNumericColumn, n);
-      }
-      return;
+  var _wasmColPtrs = [0, 0, 0, 0, 0, 0];
+  var _wasmDPtrs = [0, 0, 0, 0, 0];
+  var _wasmSPtrs = [0, 0, 0, 0, 0];
+
+  function prefetchPlanColumns(plan, getNumericColumn) {
+    var i, sf = plan.sumFields, nz = plan.avgNzFields;
+    for (i = 0; i < sf.length; ++i) getNumericColumn(sf[i]);
+    for (i = 0; i < nz.length; ++i) getNumericColumn(nz[i]);
+  }
+
+  function liveU32(arr, handleOrCache) {
+    if (!handleOrCache) return arr;
+    if (handleOrCache._wasmHandle && handleOrCache._wasmHandle.alive) return handleOrCache._wasmHandle.view;
+    if (handleOrCache.alive && handleOrCache.view) return handleOrCache.view;
+    return arr;
+  }
+
+  function resolveWasmColPtrs(plan, getNumericColumn, wasmEngine) {
+    if (plan.avgNzFields.length > 0 || plan.sumFields.length > 6) return -1;
+    var sumFields = plan.sumFields;
+    var fLen = sumFields.length;
+    for (var i = 0; i < fLen; ++i) {
+      var col = getNumericColumn(sumFields[i]);
+      if (!col || col.hasNaN) return -1;
+      var p = wasmEngine.ensureF64Ptr(col, col.length);
+      if (p < 0) return -1;
+      _wasmColPtrs[i] = p;
     }
+    return fLen;
+  }
+
+  function reduceMultiGroupsRange(targets, kpiBuffers, plan, getNumericColumn, startRow, endRow, wasmEngine) {
+    if (endRow <= startRow) return;
+    var i, total = targets.length;
     var stride = plan.stride;
     var cOff = plan.fastCountOff;
     var offs = plan.sumFieldOffs;
     var extra = plan.extraAvgOffs;
+
+    if (wasmEngine) {
+      var wFLen = resolveWasmColPtrs(plan, getNumericColumn, wasmEngine);
+      if (wFLen >= 0) {
+        var allWasm = !kpiBuffers || (kpiBuffers._wasmHandle && kpiBuffers._wasmHandle.alive);
+        var allSPtrs = allWasm ? new Array(total) : null;
+        for (i = 0; allWasm && i < total; ++i) {
+          var t = targets[i];
+          if (!t.buffers || !t.buffers._wasmHandle || !t.buffers._wasmHandle.alive) {
+            allWasm = false;
+            break;
+          }
+          var sp = wasmEngine.ensureU32Ptr(t.slotArr, endRow, t.slotCache);
+          if (sp < 0) {
+            allWasm = false;
+            break;
+          }
+          allSPtrs[i] = sp;
+        }
+        if (allWasm) {
+          var kpiPtr = kpiBuffers ? kpiBuffers._wasmHandle.ptr : 0;
+          var wPos = 0;
+          while (wPos < total) {
+            var wChunk = total - wPos;
+            if (wChunk > 5) wChunk = 5;
+            for (var wc = 0; wc < wChunk; ++wc) {
+              _wasmDPtrs[wc] = targets[wPos + wc].buffers._wasmHandle.ptr;
+              _wasmSPtrs[wc] = allSPtrs[wPos + wc];
+            }
+            wasmEngine.coScanRange(_wasmDPtrs, _wasmSPtrs, wChunk, wPos === 0 ? kpiPtr : 0, stride, cOff, offs, _wasmColPtrs, wFLen, startRow, endRow);
+            wPos += wChunk;
+          }
+          if (extra.length > 0) {
+            for (i = 0; i < total; ++i) {
+              mirrorExtraAvgCounts(targets[i].buffers.data, stride, targets[i].slotCount, cOff, extra);
+            }
+            if (kpiBuffers) {
+              mirrorExtraAvgCounts(kpiBuffers.data, stride, 1, cOff, extra);
+            }
+          }
+          return;
+        }
+      }
+    }
+
+    prefetchPlanColumns(plan, getNumericColumn);
+    for (i = 0; i < total; ++i) {
+      targets[i].slotArr = liveU32(targets[i].slotArr, targets[i].slotCache);
+    }
+    var cols = resolveFastColumns(plan, getNumericColumn);
+    if (!cols) {
+      for (i = 0; i < total; ++i) {
+        reduceGroupedRange(targets[i].buffers, plan, getNumericColumn, targets[i].slotArr, startRow, endRow, targets[i].slotCount, wasmEngine, targets[i].slotCache);
+      }
+      if (kpiBuffers) {
+        reduceScalarRange(kpiBuffers, plan, getNumericColumn, startRow, endRow, wasmEngine);
+      }
+      return;
+    }
     var kpiData = kpiBuffers ? kpiBuffers.data : null;
     var pos = 0;
-    var total = targets.length;
     while (pos < total) {
       var chunk = total - pos;
       if (chunk > 5) chunk = 5;
-      coScanRunAll(targets, pos, chunk, pos === 0 ? kpiData : null, stride, cOff, offs, cols, n);
+      coScanRunRange(targets, pos, chunk, pos === 0 ? kpiData : null, stride, cOff, offs, cols, startRow, endRow);
       pos += chunk;
     }
     if (extra.length > 0) {
@@ -2994,27 +3089,81 @@
     }
   }
 
-  function reduceMultiGroupsIndexed(targets, kpiBuffers, plan, getNumericColumn, rowIndexes, rowCount, delta) {
+  function reduceMultiGroupsAll(targets, kpiBuffers, plan, getNumericColumn, n, wasmEngine) {
+    reduceMultiGroupsRange(targets, kpiBuffers, plan, getNumericColumn, 0, n, wasmEngine);
+  }
+
+  function reduceMultiGroupsIndexed(targets, kpiBuffers, plan, getNumericColumn, rowIndexes, rowCount, delta, wasmEngine, rowIndexesHandle) {
     if (!rowCount) return;
-    var cols = resolveFastColumns(plan, getNumericColumn);
-    var i;
-    if (!cols) {
-      for (i = 0; i < targets.length; ++i) {
-        reduceGroupedIndexed(targets[i].buffers, plan, getNumericColumn, targets[i].slotArr, rowIndexes, rowCount, delta, targets[i].slotCount);
-      }
-      if (kpiBuffers) {
-        reduceScalarIndexed(kpiBuffers, plan, getNumericColumn, rowIndexes, rowCount, delta);
-      }
-      return;
-    }
+    var i, total = targets.length;
     var stride = plan.stride;
     var cOff = plan.fastCountOff;
     var offs = plan.sumFieldOffs;
     var extra = plan.extraAvgOffs;
     var add = delta > 0;
+
+    if (wasmEngine && rowIndexesHandle && rowIndexesHandle.alive) {
+      var wFLen = resolveWasmColPtrs(plan, getNumericColumn, wasmEngine);
+      if (wFLen >= 0) {
+        var allWasm = !kpiBuffers || (kpiBuffers._wasmHandle && kpiBuffers._wasmHandle.alive);
+        var allSPtrs = allWasm ? new Array(total) : null;
+        for (i = 0; allWasm && i < total; ++i) {
+          var t = targets[i];
+          if (!t.buffers || !t.buffers._wasmHandle || !t.buffers._wasmHandle.alive) {
+            allWasm = false;
+            break;
+          }
+          var sp = wasmEngine.ensureU32Ptr(t.slotArr, t.slotLen || t.slotArr.length, t.slotCache);
+          if (sp < 0) {
+            allWasm = false;
+            break;
+          }
+          allSPtrs[i] = sp;
+        }
+        if (allWasm) {
+          var kpiPtr = kpiBuffers ? kpiBuffers._wasmHandle.ptr : 0;
+          var idxPtr = rowIndexesHandle.ptr;
+          var wPos = 0;
+          while (wPos < total) {
+            var wChunk = total - wPos;
+            if (wChunk > 5) wChunk = 5;
+            for (var wc = 0; wc < wChunk; ++wc) {
+              _wasmDPtrs[wc] = targets[wPos + wc].buffers._wasmHandle.ptr;
+              _wasmSPtrs[wc] = allSPtrs[wPos + wc];
+            }
+            wasmEngine.coScanIdx(_wasmDPtrs, _wasmSPtrs, wChunk, wPos === 0 ? kpiPtr : 0, stride, cOff, offs, _wasmColPtrs, wFLen, idxPtr, rowCount, add);
+            wPos += wChunk;
+          }
+          if (extra.length > 0) {
+            for (i = 0; i < total; ++i) {
+              mirrorExtraAvgCounts(targets[i].buffers.data, stride, targets[i].slotCount, cOff, extra);
+            }
+            if (kpiBuffers) {
+              mirrorExtraAvgCounts(kpiBuffers.data, stride, 1, cOff, extra);
+            }
+          }
+          return;
+        }
+      }
+    }
+
+    prefetchPlanColumns(plan, getNumericColumn);
+    rowIndexes = liveU32(rowIndexes, rowIndexesHandle);
+    for (i = 0; i < total; ++i) {
+      targets[i].slotArr = liveU32(targets[i].slotArr, targets[i].slotCache);
+    }
+    var cols = resolveFastColumns(plan, getNumericColumn);
+    if (!cols) {
+      for (i = 0; i < total; ++i) {
+        reduceGroupedIndexed(targets[i].buffers, plan, getNumericColumn, targets[i].slotArr, rowIndexes, rowCount, delta, targets[i].slotCount, wasmEngine, rowIndexesHandle, targets[i].slotCache);
+      }
+      if (kpiBuffers) {
+        reduceScalarIndexed(kpiBuffers, plan, getNumericColumn, rowIndexes, rowCount, delta, rowIndexesHandle);
+      }
+      return;
+    }
     var kpiData = kpiBuffers ? kpiBuffers.data : null;
     var pos = 0;
-    var total = targets.length;
     while (pos < total) {
       var chunk = total - pos;
       if (chunk > 5) chunk = 5;
@@ -3035,43 +3184,83 @@
   // Public single-group & scalar dispatchers
   // ============================================================================
 
-  function reduceGroupedAll(buffers, plan, getNumericColumn, groupIds, n, slotCount) {
-    if (!n) return;
-    var data = buffers.data;
+  function reduceGroupedRange(buffers, plan, getNumericColumn, groupIds, startRow, endRow, slotCount, wasmEngine, slotCache) {
+    if (endRow <= startRow) return;
     var stride = plan.stride;
+    if (wasmEngine && buffers._wasmHandle && buffers._wasmHandle.alive) {
+      var wFLen = resolveWasmColPtrs(plan, getNumericColumn, wasmEngine);
+      if (wFLen >= 0) {
+        var sPtr = wasmEngine.ensureU32Ptr(liveU32(groupIds, slotCache), endRow, slotCache);
+        if (sPtr >= 0) {
+          _wasmDPtrs[0] = buffers._wasmHandle.ptr;
+          _wasmSPtrs[0] = sPtr;
+          wasmEngine.coScanRange(_wasmDPtrs, _wasmSPtrs, 1, 0, stride, plan.fastCountOff, plan.sumFieldOffs, _wasmColPtrs, wFLen, startRow, endRow);
+          if (plan.extraAvgOffs.length > 0) {
+            mirrorExtraAvgCounts(buffers.data, stride, slotCount, plan.fastCountOff, plan.extraAvgOffs);
+          }
+          return;
+        }
+      }
+    }
+    prefetchPlanColumns(plan, getNumericColumn);
+    var data = buffers.data;
+    groupIds = liveU32(groupIds, slotCache);
     var cols = resolveFastColumns(plan, getNumericColumn);
     if (cols) {
       var cOff = plan.fastCountOff;
       var offs = plan.sumFieldOffs;
       var fLen = cols.length;
       if (fLen === 0 && cOff >= 0) {
-        aoCountAll(data, stride, cOff, groupIds, n);
+        aoCountRange(data, stride, cOff, groupIds, startRow, endRow);
       } else if (fLen === 1) {
-        ao1All(data, stride, cOff, offs[0], groupIds, cols[0], n);
+        ao1Range(data, stride, cOff, offs[0], groupIds, cols[0], startRow, endRow);
       } else if (fLen === 2) {
-        ao2All(data, stride, cOff, offs[0], offs[1], groupIds, cols[0], cols[1], n);
+        ao2Range(data, stride, cOff, offs[0], offs[1], groupIds, cols[0], cols[1], startRow, endRow);
       } else if (fLen === 3) {
-        ao3All(data, stride, cOff, offs[0], offs[1], offs[2], groupIds, cols[0], cols[1], cols[2], n);
+        ao3Range(data, stride, cOff, offs[0], offs[1], offs[2], groupIds, cols[0], cols[1], cols[2], startRow, endRow);
       } else if (fLen === 4) {
-        ao4All(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], groupIds, cols[0], cols[1], cols[2], cols[3], n);
+        ao4Range(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], groupIds, cols[0], cols[1], cols[2], cols[3], startRow, endRow);
       } else if (fLen === 5) {
-        ao5All(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], groupIds, cols[0], cols[1], cols[2], cols[3], cols[4], n);
+        ao5Range(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], groupIds, cols[0], cols[1], cols[2], cols[3], cols[4], startRow, endRow);
       } else if (fLen === 6) {
-        ao6All(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], offs[5], groupIds, cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], n);
+        ao6Range(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], offs[5], groupIds, cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], startRow, endRow);
       }
       if (plan.extraAvgOffs.length > 0) {
         mirrorExtraAvgCounts(data, stride, slotCount, cOff, plan.extraAvgOffs);
       }
       return;
     }
-    aoGeneralAll(data, stride, plan, getNumericColumn, groupIds, n);
+    aoGeneralRange(data, stride, plan, getNumericColumn, groupIds, startRow, endRow);
   }
 
-  function reduceGroupedIndexed(buffers, plan, getNumericColumn, groupIds, rowIndexes, rowCount, delta, slotCount) {
+  function reduceGroupedAll(buffers, plan, getNumericColumn, groupIds, n, slotCount, wasmEngine, slotCache) {
+    reduceGroupedRange(buffers, plan, getNumericColumn, groupIds, 0, n, slotCount, wasmEngine, slotCache);
+  }
+
+  function reduceGroupedIndexed(buffers, plan, getNumericColumn, groupIds, rowIndexes, rowCount, delta, slotCount, wasmEngine, rowIndexesHandle, slotCache, slotLen) {
     if (!rowCount) return;
-    var data = buffers.data;
     var stride = plan.stride;
     var add = delta > 0;
+    if (wasmEngine && buffers._wasmHandle && buffers._wasmHandle.alive && rowIndexesHandle && rowIndexesHandle.alive) {
+      var wFLen = resolveWasmColPtrs(plan, getNumericColumn, wasmEngine);
+      if (wFLen >= 0) {
+        var sPtr = wasmEngine.ensureU32Ptr(liveU32(groupIds, slotCache), slotLen || groupIds.length, slotCache);
+        if (sPtr >= 0) {
+          _wasmDPtrs[0] = buffers._wasmHandle.ptr;
+          _wasmSPtrs[0] = sPtr;
+          wasmEngine.coScanIdx(_wasmDPtrs, _wasmSPtrs, 1, 0, stride, plan.fastCountOff, plan.sumFieldOffs, _wasmColPtrs, wFLen, rowIndexesHandle.ptr, rowCount, add);
+          if (plan.extraAvgOffs.length > 0) {
+            var wCapSlots = slotCount > 0 ? slotCount : buffers.capacity;
+            mirrorExtraAvgCounts(buffers.data, stride, wCapSlots, plan.fastCountOff, plan.extraAvgOffs);
+          }
+          return;
+        }
+      }
+    }
+    prefetchPlanColumns(plan, getNumericColumn);
+    var data = buffers.data;
+    groupIds = liveU32(groupIds, slotCache);
+    rowIndexes = liveU32(rowIndexes, rowIndexesHandle);
     var cols = resolveFastColumns(plan, getNumericColumn);
     if (cols) {
       var cOff = plan.fastCountOff;
@@ -3101,43 +3290,86 @@
     aoGeneralIdx(data, stride, plan, getNumericColumn, groupIds, rowIndexes, rowCount, add);
   }
 
-  function reduceSplitDenseAll(buffers, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, n, totalSlots) {
-    if (!n || !splitStride) return;
-    var data = buffers.data;
+  function reduceSplitDenseRange(buffers, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, startRow, endRow, totalSlots, wasmEngine, slotCache, splitCache) {
+    if (endRow <= startRow || !splitStride) return;
     var stride = plan.stride;
+    if (wasmEngine && buffers._wasmHandle && buffers._wasmHandle.alive) {
+      var wFLen = resolveWasmColPtrs(plan, getNumericColumn, wasmEngine);
+      if (wFLen >= 0) {
+        var pPtr = wasmEngine.ensureU32Ptr(liveU32(primarySlotArr, slotCache), endRow, slotCache);
+        var sPtr = pPtr >= 0 ? wasmEngine.ensureU32Ptr(liveU32(splitCodes, splitCache), endRow, splitCache) : -1;
+        if (pPtr >= 0 && sPtr >= 0) {
+          wasmEngine.sdScanRange(buffers._wasmHandle.ptr, pPtr, sPtr, splitStride, stride, plan.fastCountOff, plan.sumFieldOffs, _wasmColPtrs, wFLen, startRow, endRow);
+          if (plan.extraAvgOffs.length > 0) {
+            mirrorExtraAvgCounts(buffers.data, stride, totalSlots, plan.fastCountOff, plan.extraAvgOffs);
+          }
+          return;
+        }
+      }
+    }
+    prefetchPlanColumns(plan, getNumericColumn);
+    var data = buffers.data;
+    primarySlotArr = liveU32(primarySlotArr, slotCache);
+    splitCodes = liveU32(splitCodes, splitCache);
     var cols = resolveFastColumns(plan, getNumericColumn);
     if (cols) {
       var cOff = plan.fastCountOff;
       var offs = plan.sumFieldOffs;
       var fLen = cols.length;
       if (fLen === 0 && cOff >= 0) {
-        for (var i = 0; i < n; ++i) data[(primarySlotArr[i] * splitStride + splitCodes[i]) * stride + cOff] += 1;
+        for (var i = startRow; i < endRow; ++i) data[(primarySlotArr[i] * splitStride + splitCodes[i]) * stride + cOff] += 1;
       } else if (fLen === 1) {
-        sd1All(data, stride, cOff, offs[0], primarySlotArr, splitCodes, splitStride, cols[0], n);
+        sd1Range(data, stride, cOff, offs[0], primarySlotArr, splitCodes, splitStride, cols[0], startRow, endRow);
       } else if (fLen === 2) {
-        sd2All(data, stride, cOff, offs[0], offs[1], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], n);
+        sd2Range(data, stride, cOff, offs[0], offs[1], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], startRow, endRow);
       } else if (fLen === 3) {
-        sd3All(data, stride, cOff, offs[0], offs[1], offs[2], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], n);
+        sd3Range(data, stride, cOff, offs[0], offs[1], offs[2], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], startRow, endRow);
       } else if (fLen === 4) {
-        sd4All(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], cols[3], n);
+        sd4Range(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], cols[3], startRow, endRow);
       } else if (fLen === 5) {
-        sd5All(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], cols[3], cols[4], n);
+        sd5Range(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], cols[3], cols[4], startRow, endRow);
       } else if (fLen === 6) {
-        sd6All(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], offs[5], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], n);
+        sd6Range(data, stride, cOff, offs[0], offs[1], offs[2], offs[3], offs[4], offs[5], primarySlotArr, splitCodes, splitStride, cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], startRow, endRow);
       }
       if (plan.extraAvgOffs.length > 0) {
         mirrorExtraAvgCounts(data, stride, totalSlots, cOff, plan.extraAvgOffs);
       }
       return;
     }
-    sdGeneralAll(data, stride, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, n);
+    sdGeneralRange(data, stride, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, startRow, endRow);
   }
 
-  function reduceSplitDenseIndexed(buffers, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, rowIndexes, rowCount, delta, totalSlots) {
+  function reduceSplitDenseAll(buffers, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, n, totalSlots, wasmEngine, slotCache, splitCache) {
+    reduceSplitDenseRange(buffers, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, 0, n, totalSlots, wasmEngine, slotCache, splitCache);
+  }
+
+  function reduceSplitDenseIndexed(buffers, plan, getNumericColumn, primarySlotArr, splitCodes, splitStride, rowIndexes, rowCount, delta, totalSlots, wasmEngine, rowIndexesHandle, slotCache, splitCache, slotLen) {
     if (!rowCount || !splitStride) return;
-    var data = buffers.data;
     var stride = plan.stride;
     var add = delta > 0;
+    if (wasmEngine && buffers._wasmHandle && buffers._wasmHandle.alive && rowIndexesHandle && rowIndexesHandle.alive) {
+      var wFLen = resolveWasmColPtrs(plan, getNumericColumn, wasmEngine);
+      if (wFLen >= 0) {
+        var livePS = liveU32(primarySlotArr, slotCache);
+        var liveSC = liveU32(splitCodes, splitCache);
+        var lenHint = slotLen || livePS.length;
+        var pPtr = wasmEngine.ensureU32Ptr(livePS, lenHint, slotCache);
+        var sPtr = pPtr >= 0 ? wasmEngine.ensureU32Ptr(liveSC, lenHint, splitCache) : -1;
+        if (pPtr >= 0 && sPtr >= 0) {
+          wasmEngine.sdScanIdx(buffers._wasmHandle.ptr, pPtr, sPtr, splitStride, stride, plan.fastCountOff, plan.sumFieldOffs, _wasmColPtrs, wFLen, rowIndexesHandle.ptr, rowCount, add);
+          if (plan.extraAvgOffs.length > 0) {
+            var wCapSlots = totalSlots > 0 ? totalSlots : buffers.capacity;
+            mirrorExtraAvgCounts(buffers.data, stride, wCapSlots, plan.fastCountOff, plan.extraAvgOffs);
+          }
+          return;
+        }
+      }
+    }
+    prefetchPlanColumns(plan, getNumericColumn);
+    var data = buffers.data;
+    primarySlotArr = liveU32(primarySlotArr, slotCache);
+    splitCodes = liveU32(splitCodes, splitCache);
+    rowIndexes = liveU32(rowIndexes, rowIndexesHandle);
     var cols = resolveFastColumns(plan, getNumericColumn);
     if (cols) {
       var cOff = plan.fastCountOff;
@@ -3175,33 +3407,45 @@
   // Scalar (KPI) reductions into slot 0 of buffers.data
   // ============================================================================
 
-  function reduceScalarAll(buffers, plan, getNumericColumn, n) {
-    if (!n) return;
-    var data = buffers.data;
+  function reduceScalarRange(buffers, plan, getNumericColumn, startRow, endRow, wasmEngine) {
+    var rowCount = endRow - startRow;
+    if (rowCount <= 0) return;
+    prefetchPlanColumns(plan, getNumericColumn);
     var i, f, col, vals, hasNaN, v, s, s2;
     if (plan.countOffset >= 0) {
-      data[plan.countOffset] += n;
+      buffers.data[plan.countOffset] += rowCount;
     }
     var sumFields = plan.sumFields;
     var sumFieldOffs = plan.sumFieldOffs;
     var sumFieldAvgOffs = plan.sumFieldAvgOffs;
     for (f = 0; f < sumFields.length; ++f) {
       col = getNumericColumn(sumFields[f]);
-      vals = col.values;
       hasNaN = col.hasNaN;
       s = 0;
       s2 = 0;
       if (!hasNaN) {
-        for (i = 0; i < n; ++i) s += vals[i];
-        s2 = n;
+        var usedWasm = false;
+        if (wasmEngine) {
+          var colPtr = wasmEngine.ensureF64Ptr(col, endRow);
+          if (colPtr >= 0) {
+            s = wasmEngine.scalarSumF64(colPtr, startRow, endRow);
+            usedWasm = true;
+          }
+        }
+        if (!usedWasm) {
+          vals = col.values;
+          for (i = startRow; i < endRow; ++i) s += vals[i];
+        }
+        s2 = rowCount;
       } else {
-        for (i = 0; i < n; ++i) {
+        vals = col.values;
+        for (i = startRow; i < endRow; ++i) {
           v = vals[i];
           if (v === v) { s += v; s2 += 1; }
         }
       }
-      data[sumFieldOffs[f]] += s;
-      if (sumFieldAvgOffs[f] >= 0) data[sumFieldAvgOffs[f]] += s2;
+      buffers.data[sumFieldOffs[f]] += s;
+      if (sumFieldAvgOffs[f] >= 0) buffers.data[sumFieldAvgOffs[f]] += s2;
     }
     var avgNzFields = plan.avgNzFields;
     var avgNzPrimOffs = plan.avgNzPrimOffs;
@@ -3213,24 +3457,30 @@
       s = 0;
       s2 = 0;
       if (!hasNaN) {
-        for (i = 0; i < n; ++i) {
+        for (i = startRow; i < endRow; ++i) {
           v = vals[i];
           if (v !== 0) { s += v; s2 += 1; }
         }
       } else {
-        for (i = 0; i < n; ++i) {
+        for (i = startRow; i < endRow; ++i) {
           v = vals[i];
           if (v === v && v !== 0) { s += v; s2 += 1; }
         }
       }
-      data[avgNzPrimOffs[f]] += s;
-      data[avgNzSecOffs[f]] += s2;
+      buffers.data[avgNzPrimOffs[f]] += s;
+      buffers.data[avgNzSecOffs[f]] += s2;
     }
   }
 
-  function reduceScalarIndexed(buffers, plan, getNumericColumn, rowIndexes, rowCount, delta) {
+  function reduceScalarAll(buffers, plan, getNumericColumn, n, wasmEngine) {
+    reduceScalarRange(buffers, plan, getNumericColumn, 0, n, wasmEngine);
+  }
+
+  function reduceScalarIndexed(buffers, plan, getNumericColumn, rowIndexes, rowCount, delta, rowIndexesHandle) {
     if (!rowCount) return;
+    prefetchPlanColumns(plan, getNumericColumn);
     var data = buffers.data;
+    rowIndexes = liveU32(rowIndexes, rowIndexesHandle);
     var sign = delta > 0 ? 1 : -1;
     var j, f, col, vals, hasNaN, v, s, s2;
     if (plan.countOffset >= 0) {
@@ -3445,7 +3695,7 @@
 
   var MAX_DISCRETE_BINS = 2048;
   var CONTINUOUS_BINS = 256;
-  var MAX_CUBE_DOUBLES = 262144; // 2 MB cap per chart cube
+  var MAX_CUBE_DOUBLES = 524288; // 4 MB cap per chart cube
 
   function bisectLeftNumeric(arr, len, target) {
     var lo = 0, hi = len, mid;
@@ -3477,7 +3727,7 @@
     return lo;
   }
 
-  function accumulateRowsIntoCube(cube, binCount, slotCount, stride, plan, getNumericColumn, slotArr, rowIndices, rowBins, baseCount) {
+  function accumulateRowsIntoCube(cube, binCount, slotCount, stride, plan, getNumericColumn, slotArr, splitCodes, splitStride, rowIndices, rowBins, baseCount) {
     var sumFields = plan.sumFields;
     var sumFieldOffs = plan.sumFieldOffs;
     var sumFieldAvgOffs = plan.sumFieldAvgOffs;
@@ -3504,7 +3754,7 @@
           for (j = 0; j < baseCount; ++j) {
             row = rowIndices ? rowIndices[j] : j;
             bin = rowBins[j];
-            s = slotArr ? slotArr[row] : 0;
+            s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
             cube[((bin + 1) * slotCount + s) * stride + fastCOff] += 1;
           }
         } else if (fLen === 1) {
@@ -3512,7 +3762,7 @@
           for (j = 0; j < baseCount; ++j) {
             row = rowIndices ? rowIndices[j] : j;
             bin = rowBins[j];
-            s = slotArr ? slotArr[row] : 0;
+            s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
             o = ((bin + 1) * slotCount + s) * stride;
             if (hasC) cube[o + fastCOff] += 1;
             cube[o + o0] += c0[row];
@@ -3522,7 +3772,7 @@
           for (j = 0; j < baseCount; ++j) {
             row = rowIndices ? rowIndices[j] : j;
             bin = rowBins[j];
-            s = slotArr ? slotArr[row] : 0;
+            s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
             o = ((bin + 1) * slotCount + s) * stride;
             if (hasC) cube[o + fastCOff] += 1;
             cube[o + p0] += a0[row];
@@ -3533,7 +3783,7 @@
           for (j = 0; j < baseCount; ++j) {
             row = rowIndices ? rowIndices[j] : j;
             bin = rowBins[j];
-            s = slotArr ? slotArr[row] : 0;
+            s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
             o = ((bin + 1) * slotCount + s) * stride;
             if (hasC) cube[o + fastCOff] += 1;
             cube[o + q0] += b0[row];
@@ -3546,7 +3796,7 @@
           for (j = 0; j < baseCount; ++j) {
             row = rowIndices ? rowIndices[j] : j;
             bin = rowBins[j];
-            s = slotArr ? slotArr[row] : 0;
+            s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
             o = ((bin + 1) * slotCount + s) * stride;
             if (hasC) cube[o + fastCOff] += 1;
             cube[o + r0] += d0[row];
@@ -3572,7 +3822,7 @@
       for (j = 0; j < baseCount; ++j) {
         row = rowIndices ? rowIndices[j] : j;
         bin = rowBins[j];
-        s = slotArr ? slotArr[row] : 0;
+        s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
         cube[((bin + 1) * slotCount + s) * stride + cOff] += 1;
       }
     }
@@ -3587,7 +3837,7 @@
         v = vals[row];
         if (!hasNaN || v === v) {
           bin = rowBins[j];
-          s = slotArr ? slotArr[row] : 0;
+          s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
           o = ((bin + 1) * slotCount + s) * stride;
           cube[o + off] += v;
           if (avgOff >= 0) cube[o + avgOff] += 1;
@@ -3605,7 +3855,7 @@
         v = vals[row];
         if ((!hasNaN || v === v) && v !== 0) {
           bin = rowBins[j];
-          s = slotArr ? slotArr[row] : 0;
+          s = splitCodes ? (slotArr[row] * splitStride + splitCodes[row]) : (slotArr ? slotArr[row] : 0);
           o = ((bin + 1) * slotCount + s) * stride;
           cube[o + pOff] += v;
           cube[o + sOff] += 1;
@@ -3747,45 +3997,83 @@
     return false;
   }
 
-  function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, kpiInfo, getNumericColumn) {
-    var rowIndices = baseRows ? baseRows.indices : null;
+  function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, kpiInfo, getNumericColumn, wasmEngine) {
+    var rowIndices = baseRows ? (baseRows.handle && baseRows.handle.alive ? baseRows.handle.view : baseRows.indices) : null;
     var baseCount = baseRows ? baseRows.length : n;
     if (baseCount <= 0) {
       return null;
     }
 
+    var wasm = wasmEngine || null;
+    var rowIdxPtr = !rowIndices ? 0 : ((wasm && baseRows && baseRows.handle && baseRows.handle.alive) ? baseRows.handle.ptr : -1);
     var mode = null; // 'discrete' | 'continuous'
     var isNumeric = dimSource.isNumeric;
+    var getRawVals = dimSource.getRawVals || null;
+    var rawCol = dimSource.rawCol || null;
     var rawVals = dimSource.rawVals; // Float64Array or null
     var lazyCodes = dimSource.lazyCodes;
+    var lazyCodeCounts = dimSource.lazyCodeCounts || null;
+    var codesHandle = dimSource.codesHandle || null;
     var lazyCodeToValue = dimSource.lazyCodeToValue;
     var sortedVals = null;
     var binCount = 0;
     var splitters = null;
+    var useArithBins = false;
+    var arithOrigin = 0;
+    var arithLimit = 0;
+    var arithScale = 0;
     var binMin = null;
     var binMax = null;
     var binOffsets = null;
     var binRows = null;
-    var rowBins = new Uint16Array(baseCount);
+    var binRowsHandle = null;
+    var rowBinsHandle = wasm ? wasm.allocU16(baseCount, function(v) { rowBins = v; }) : null;
+    var rowBins = rowBinsHandle ? rowBinsHandle.view : new Uint16Array(baseCount);
     var prefixTotalCount;
     var j, row, v, b;
+
+    function cleanupTempBuild() {
+      if (rowBinsHandle && wasm) {
+        wasm.freeHandle(rowBinsHandle);
+        rowBinsHandle = null;
+      }
+      rowBins = null;
+    }
+
+    function cleanupAllBuild() {
+      cleanupTempBuild();
+      if (binRowsHandle && wasm) {
+        wasm.freeHandle(binRowsHandle);
+        binRowsHandle = null;
+      }
+      binRows = null;
+    }
 
     if (lazyCodes) {
       var codeLen = lazyCodeToValue.length;
       if (codeLen - 1 > MAX_DISCRETE_BINS) {
+        cleanupAllBuild();
         return null;
       }
       var activeCodes = [];
-      var codeUsed = new Uint8Array(codeLen);
-      for (j = 0; j < baseCount; ++j) {
-        row = rowIndices ? rowIndices[j] : j;
-        var c = lazyCodes[row];
-        if (!codeUsed[c]) {
-          codeUsed[c] = 1;
-          activeCodes.push(c);
+      if (!rowIndices && lazyCodeCounts) {
+        for (var lc = 1; lc < codeLen; ++lc) {
+          if (lazyCodeCounts[lc] > 0) activeCodes.push(lc);
+        }
+      } else {
+        var liveLCodes0 = (codesHandle && codesHandle._wasmHandle && codesHandle._wasmHandle.alive) ? codesHandle._wasmHandle.view : lazyCodes;
+        var codeUsed = new Uint8Array(codeLen);
+        for (j = 0; j < baseCount; ++j) {
+          row = rowIndices ? rowIndices[j] : j;
+          var c = liveLCodes0[row];
+          if (!codeUsed[c]) {
+            codeUsed[c] = 1;
+            activeCodes.push(c);
+          }
         }
       }
       if (activeCodes.length === 0 || activeCodes.length > MAX_DISCRETE_BINS) {
+        cleanupAllBuild();
         return null;
       }
       activeCodes.sort(function(a, b2) {
@@ -3801,14 +4089,42 @@
         codeToBin[activeCodes[b]] = b;
       }
       prefixTotalCount = new Uint32Array(binCount + 1);
-      for (j = 0; j < baseCount; ++j) {
-        row = rowIndices ? rowIndices[j] : j;
-        b = codeToBin[lazyCodes[row]];
-        rowBins[j] = b;
-        prefixTotalCount[b + 1] += 1;
+
+      var discWasmDone = false;
+      if (wasm && rowBinsHandle && rowBinsHandle.alive && rowIdxPtr >= 0) {
+        var liveCodesPtr = wasm.ensureU32Ptr(
+          (codesHandle && codesHandle._wasmHandle && codesHandle._wasmHandle.alive) ? codesHandle._wasmHandle.view : lazyCodes,
+          n,
+          codesHandle
+        );
+        if (liveCodesPtr >= 0) {
+          var c2bH = wasm.allocU32(codeLen);
+          var pCntH = c2bH ? wasm.allocU32(binCount + 1) : null;
+          if (c2bH && pCntH) {
+            c2bH.view.set(codeToBin);
+            pCntH.view.fill(0, 0, binCount + 1);
+            wasm.falconBinDiscreteU32(liveCodesPtr, rowIdxPtr, baseCount, c2bH.ptr, rowBinsHandle.ptr, pCntH.ptr);
+            prefixTotalCount.set(pCntH.view.subarray(0, binCount + 1));
+            discWasmDone = true;
+          }
+          if (pCntH) wasm.freeHandle(pCntH);
+          if (c2bH) wasm.freeHandle(c2bH);
+        }
+      }
+      if (!discWasmDone) {
+        if (baseRows && baseRows.handle && baseRows.handle.alive) rowIndices = baseRows.handle.view;
+        var liveLCodes = (codesHandle && codesHandle._wasmHandle && codesHandle._wasmHandle.alive) ? codesHandle._wasmHandle.view : lazyCodes;
+        for (j = 0; j < baseCount; ++j) {
+          row = rowIndices ? rowIndices[j] : j;
+          b = codeToBin[liveLCodes[row]];
+          rowBins[j] = b;
+          prefixTotalCount[b + 1] += 1;
+        }
       }
       mode = 'discrete';
     } else if (rawVals) {
+      if (getRawVals) rawVals = getRawVals();
+      if (baseRows && baseRows.handle && baseRows.handle.alive) rowIndices = baseRows.handle.view;
       // Probe uniqueness up to MAX_DISCRETE_BINS
       var uniqMap = new Map();
       var tooMany = false;
@@ -3840,7 +4156,7 @@
         }
         mode = 'discrete';
       } else {
-        // Continuous exact quantile bins (B <= 256) + CSR per-bin row lists
+        // Continuous 256-bin histogram + CSR per-bin row lists.
         var sampleSize = baseCount < 2048 ? baseCount : 2048;
         var sample = new Float64Array(sampleSize);
         var step = baseCount / sampleSize;
@@ -3850,48 +4166,163 @@
           sample[j] = rawVals[row];
         }
         sample.sort();
-        var rawSplits = [];
-        for (b = 1; b < CONTINUOUS_BINS; ++b) {
-          var sp = sample[Math.floor((b * sampleSize) / CONTINUOUS_BINS)];
-          if (rawSplits.length === 0 || sp > rawSplits[rawSplits.length - 1]) {
-            rawSplits.push(sp);
-          }
-        }
-        var splitCount = rawSplits.length;
-        splitters = Float64Array.from(rawSplits);
-        binCount = splitCount + 1;
-        binMin = new Float64Array(binCount);
-        binMax = new Float64Array(binCount);
-        binMin.fill(Infinity);
-        binMax.fill(-Infinity);
-        var binCounts = new Uint32Array(binCount);
-        prefixTotalCount = new Uint32Array(binCount + 1);
 
-        for (j = 0; j < baseCount; ++j) {
-          row = rowIndices ? rowIndices[j] : j;
-          v = rawVals[row];
-          b = findContinuousBin(splitters, splitCount, v);
-          rowBins[j] = b;
-          binCounts[b] += 1;
-          prefixTotalCount[b + 1] += 1;
-          if (v < binMin[b]) binMin[b] = v;
-          if (v > binMax[b]) binMax[b] = v;
+        var sMin = sample[0];
+        var sMax = sample[sampleSize - 1];
+        var p01 = sample[Math.floor(sampleSize * 0.01)];
+        var p25 = sample[sampleSize >> 2];
+        var p75 = sample[(sampleSize * 3) >> 2];
+        var p99 = sample[Math.floor(sampleSize * 0.99)];
+
+        var fullSpan = sMax - sMin;
+        var clipSpan = p99 - p01;
+        var arithLo = fullSpan <= 2.5 * clipSpan ? sMin : p01;
+        var arithHi = fullSpan <= 2.5 * clipSpan ? sMax : p99;
+        var arithSpan = arithHi - arithLo;
+        var iqr = p75 - p25;
+        useArithBins = arithSpan > 0 && arithSpan < Infinity && (iqr * 10 >= arithSpan);
+
+        var binCounts;
+        if (useArithBins) {
+          arithOrigin = arithLo;
+          arithLimit = arithHi;
+          arithScale = (CONTINUOUS_BINS - 2) / arithSpan;
+          binCount = CONTINUOUS_BINS;
+          binMin = new Float64Array(binCount);
+          binMax = new Float64Array(binCount);
+          binMin.fill(Infinity);
+          binMax.fill(-Infinity);
+          binCounts = new Uint32Array(binCount);
+          prefixTotalCount = new Uint32Array(binCount + 1);
+          var aHiBin = CONTINUOUS_BINS - 1;
+          var aMaxMid = CONTINUOUS_BINS - 2;
+
+          var arithWasmDone = false;
+          if (wasm && rowBinsHandle && rowBinsHandle.alive && rowIdxPtr >= 0 && rawCol) {
+            var rawPtrA = wasm.ensureF64Ptr(rawCol, n);
+            if (rawPtrA >= 0) {
+              var bcH = wasm.allocU32(binCount);
+              var bMinH = bcH ? wasm.allocF64(binCount) : null;
+              var bMaxH = bMinH ? wasm.allocF64(binCount) : null;
+              if (bcH && bMinH && bMaxH) {
+                bcH.view.fill(0, 0, binCount);
+                bMinH.view.fill(Infinity, 0, binCount);
+                bMaxH.view.fill(-Infinity, 0, binCount);
+                wasm.falconBinArithF64(rawPtrA, rowIdxPtr, baseCount, arithOrigin, arithLimit, arithScale, aMaxMid, rowBinsHandle.ptr, bcH.ptr, bMinH.ptr, bMaxH.ptr);
+                binCounts.set(bcH.view.subarray(0, binCount));
+                binMin.set(bMinH.view.subarray(0, binCount));
+                binMax.set(bMaxH.view.subarray(0, binCount));
+                for (b = 0; b < binCount; ++b) prefixTotalCount[b + 1] = binCounts[b];
+                arithWasmDone = true;
+              }
+              if (bMaxH) wasm.freeHandle(bMaxH);
+              if (bMinH) wasm.freeHandle(bMinH);
+              if (bcH) wasm.freeHandle(bcH);
+            }
+          }
+          if (!arithWasmDone) {
+            if (getRawVals) rawVals = getRawVals();
+            if (baseRows && baseRows.handle && baseRows.handle.alive) rowIndices = baseRows.handle.view;
+            if (!rowIndices) {
+              for (j = 0; j < baseCount; ++j) {
+                v = rawVals[j];
+                if (v < arithOrigin) b = 0;
+                else if (v >= arithLimit) b = aHiBin;
+                else {
+                  b = 1 + (((v - arithOrigin) * arithScale) | 0);
+                  if (b > aMaxMid) b = aMaxMid;
+                  else if (b < 1) b = 1;
+                }
+                rowBins[j] = b;
+                binCounts[b] += 1;
+                prefixTotalCount[b + 1] += 1;
+                if (v < binMin[b]) binMin[b] = v;
+                if (v > binMax[b]) binMax[b] = v;
+              }
+            } else {
+              for (j = 0; j < baseCount; ++j) {
+                v = rawVals[rowIndices[j]];
+                if (v < arithOrigin) b = 0;
+                else if (v >= arithLimit) b = aHiBin;
+                else {
+                  b = 1 + (((v - arithOrigin) * arithScale) | 0);
+                  if (b > aMaxMid) b = aMaxMid;
+                  else if (b < 1) b = 1;
+                }
+                rowBins[j] = b;
+                binCounts[b] += 1;
+                prefixTotalCount[b + 1] += 1;
+                if (v < binMin[b]) binMin[b] = v;
+                if (v > binMax[b]) binMax[b] = v;
+              }
+            }
+          }
+        } else {
+          var rawSplits = [];
+          for (b = 1; b < CONTINUOUS_BINS; ++b) {
+            var sp = sample[Math.floor((b * sampleSize) / CONTINUOUS_BINS)];
+            if (rawSplits.length === 0 || sp > rawSplits[rawSplits.length - 1]) {
+              rawSplits.push(sp);
+            }
+          }
+          var splitCount = rawSplits.length;
+          splitters = Float64Array.from(rawSplits);
+          binCount = splitCount + 1;
+          binMin = new Float64Array(binCount);
+          binMax = new Float64Array(binCount);
+          binMin.fill(Infinity);
+          binMax.fill(-Infinity);
+          binCounts = new Uint32Array(binCount);
+          prefixTotalCount = new Uint32Array(binCount + 1);
+
+          for (j = 0; j < baseCount; ++j) {
+            row = rowIndices ? rowIndices[j] : j;
+            v = rawVals[row];
+            b = findContinuousBin(splitters, splitCount, v);
+            rowBins[j] = b;
+            binCounts[b] += 1;
+            prefixTotalCount[b + 1] += 1;
+            if (v < binMin[b]) binMin[b] = v;
+            if (v > binMax[b]) binMax[b] = v;
+          }
         }
 
         binOffsets = new Uint32Array(binCount + 1);
         for (b = 0; b < binCount; ++b) {
           binOffsets[b + 1] = binOffsets[b] + binCounts[b];
         }
-        binRows = new Uint32Array(baseCount);
-        var writePos = new Uint32Array(binOffsets.subarray(0, binCount));
-        for (j = 0; j < baseCount; ++j) {
-          row = rowIndices ? rowIndices[j] : j;
-          b = rowBins[j];
-          binRows[writePos[b]++] = row;
+
+        var csrWasmDone = false;
+        if (wasm && rowBinsHandle && rowBinsHandle.alive && rowIdxPtr >= 0) {
+          binRowsHandle = wasm.allocU32(baseCount, function(vv) { binRows = vv; });
+          var wpH = binRowsHandle ? wasm.allocU32(binCount) : null;
+          if (binRowsHandle && wpH) {
+            binRows = binRowsHandle.view;
+            wpH.view.set(binOffsets.subarray(0, binCount));
+            wasm.falconCsrScatter(rowBinsHandle.ptr, rowIdxPtr, baseCount, wpH.ptr, binRowsHandle.ptr);
+            csrWasmDone = true;
+          }
+          if (wpH) wasm.freeHandle(wpH);
+        }
+        if (!csrWasmDone) {
+          if (binRowsHandle && wasm) { wasm.freeHandle(binRowsHandle); binRowsHandle = null; }
+          binRows = new Uint32Array(baseCount);
+          var writePos = new Uint32Array(binOffsets.subarray(0, binCount));
+          if (baseRows && baseRows.handle && baseRows.handle.alive) rowIndices = baseRows.handle.view;
+          if (!rowIndices) {
+            for (j = 0; j < baseCount; ++j) {
+              binRows[writePos[rowBins[j]]++] = j;
+            }
+          } else {
+            for (j = 0; j < baseCount; ++j) {
+              binRows[writePos[rowBins[j]]++] = rowIndices[j];
+            }
+          }
         }
         mode = 'continuous';
       }
     } else {
+      cleanupAllBuild();
       return null;
     }
 
@@ -3905,21 +4336,44 @@
     var planKeys = [];
     var fallbackEntries = [];
 
+    function allocCubeEntry(entryObj, doubles) {
+      if (wasm) {
+        var h = wasm.allocF64(doubles, function(vv) { entryObj.cube = vv; });
+        if (h) {
+          entryObj.cubeHandle = h;
+          entryObj.cube = h.view;
+          return;
+        }
+      }
+      entryObj.cubeHandle = null;
+      entryObj.cube = new Float64Array(doubles);
+    }
+
     for (var gi = 0; gi < candidateInfos.length; ++gi) {
       var info = candidateInfos[gi];
       if (!info || !info.plan || !canPlanUseComplement(info.plan, getNumericColumn)) continue;
       var doubles = (binCount + 1) * info.slotCount * info.plan.stride;
       if (doubles > MAX_CUBE_DOUBLES) continue;
       var entry = {
-        cube: new Float64Array(doubles),
+        cube: null,
+        cubeHandle: null,
+        getSlotArr: info.getSlotArr || null,
+        getSplitCodes: info.getSplitCodes || null,
         groupRef: info.groupRef,
+        isSplitDense: !!info.isSplitDense,
         plan: info.plan,
         prefixRowCounts: info.plan.countOffset < 0 ? new Uint32Array((binCount + 1) * info.slotCount) : null,
         slotArr: info.slotArr,
-        slotCount: info.slotCount
+        slotCache: info.slotCache || null,
+        slotCount: info.slotCount,
+        splitCache: info.splitCache || null,
+        splitCodes: info.isSplitDense ? info.splitCodes : null,
+        splitStride: info.isSplitDense ? info.splitStride : 0
       };
+      allocCubeEntry(entry, doubles);
       cubesByGroup.set(info.groupRef, entry);
-      if (info.plan.canCoScan && info.plan.sumFields.length >= 1 && info.plan.sumFields.length <= 5) {
+      var sfLen = info.plan.sumFields.length;
+      if (!entry.isSplitDense && info.plan.canCoScan && (wasm ? sfLen <= 6 : (sfLen >= 1 && sfLen <= 5))) {
         var pk = info.plan.coScanKey;
         if (!eligibleByPlan[pk]) {
           eligibleByPlan[pk] = [];
@@ -3936,64 +4390,142 @@
       var kpiDoubles = (binCount + 1) * kpiInfo.plan.stride;
       if (kpiDoubles <= MAX_CUBE_DOUBLES) {
         kpiEntry = {
-          cube: new Float64Array(kpiDoubles),
+          cube: null,
+          cubeHandle: null,
           groupRef: kpiInfo.groupRef,
           plan: kpiInfo.plan,
           slotCount: 1
         };
+        allocCubeEntry(kpiEntry, kpiDoubles);
         cubesByGroup.set(kpiInfo.groupRef, kpiEntry);
       }
     }
 
     if (cubesByGroup.size === 0) {
+      cleanupAllBuild();
       return null;
     }
 
-    // Build cubes in fused passes by planKey!
+    // Refresh live WASM-backed views in case allocations or canPlanUseComplement() grew linear memory
+    function refreshLiveViews() {
+      if (baseRows && baseRows.handle && baseRows.handle.alive) {
+        rowIndices = baseRows.handle.view;
+      }
+      cubesByGroup.forEach(function(ce) {
+        if (ce.getSlotArr) ce.slotArr = ce.getSlotArr();
+        if (ce.getSplitCodes) ce.splitCodes = ce.getSplitCodes();
+      });
+    }
+    refreshLiveViews();
+
+    // Build cubes in fused passes by planKey (WASM-SIMD first, JS fallback!)
     var kpiBuilt = false;
+    var wColPtrs = [0, 0, 0, 0, 0, 0];
+    var wCubePtrs = [0, 0, 0, 0, 0];
+    var wSlotPtrs = [0, 0, 0, 0, 0];
+    var wPlaneBytes = [0, 0, 0, 0, 0];
+
+    function resolveFalconWasmCols(plan) {
+      if (!wasm || !rowBinsHandle || !rowBinsHandle.alive || rowIdxPtr < 0) return -1;
+      if (plan.avgNzFields.length > 0 || plan.sumFields.length > 6) return -1;
+      var sf = plan.sumFields;
+      for (var fi = 0; fi < sf.length; ++fi) {
+        var col = getNumericColumn(sf[fi]);
+        if (!col || col.hasNaN) return -1;
+        var cp = wasm.ensureF64Ptr(col, n);
+        if (cp < 0) return -1;
+        wColPtrs[fi] = cp;
+      }
+      return sf.length;
+    }
+
     for (var pki = 0; pki < planKeys.length; ++pki) {
       var pKey = planKeys[pki];
       var list = eligibleByPlan[pKey];
       var plan = list[0].plan;
-      var matchKpiCube = (!kpiBuilt && kpiEntry && kpiEntry.plan.coScanKey === pKey) ? kpiEntry.cube : null;
+      var matchKpiEntry = (!kpiBuilt && kpiEntry && kpiEntry.plan.coScanKey === pKey) ? kpiEntry : null;
       var pos = 0;
       var usedFused = false;
-      while (pos < list.length) {
-        var chunk = list.slice(pos, pos + 5);
-        var ok = buildSharedCubesPass(chunk, pos === 0 ? matchKpiCube : null, plan, getNumericColumn, rowIndices, rowBins, baseCount);
-        if (!ok) {
-          // hasNaN encountered -> fall back cleanly
-          for (var fi = pos; fi < list.length; ++fi) {
-            list[fi].cube.fill(0);
-            fallbackEntries.push(list[fi]);
-          }
-          if (pos === 0 && matchKpiCube) {
-            matchKpiCube.fill(0);
-            matchKpiCube = null;
-          }
-          usedFused = false;
-          break;
+      var wfLen = resolveFalconWasmCols(plan);
+      var canWasmChunk = wfLen >= 0 && (!matchKpiEntry || (matchKpiEntry.cubeHandle && matchKpiEntry.cubeHandle.alive));
+      if (canWasmChunk) {
+        var allSPtrs = new Array(list.length);
+        for (var wsi = 0; wsi < list.length; ++wsi) {
+          var leW = list[wsi];
+          if (!leW.cubeHandle || !leW.cubeHandle.alive) { canWasmChunk = false; break; }
+          var liveSA = leW.getSlotArr ? leW.getSlotArr() : leW.slotArr;
+          var sp = wasm.ensureU32Ptr(liveSA, n, leW.slotCache);
+          if (sp < 0) { canWasmChunk = false; break; }
+          allSPtrs[wsi] = sp;
         }
-        usedFused = true;
-        pos += chunk.length;
+        if (canWasmChunk) {
+          while (pos < list.length) {
+            var wChunk = list.length - pos;
+            if (wChunk > 5) wChunk = 5;
+            for (var wc = 0; wc < wChunk; ++wc) {
+              var we = list[pos + wc];
+              wCubePtrs[wc] = we.cubeHandle.ptr;
+              wSlotPtrs[wc] = allSPtrs[pos + wc];
+              wPlaneBytes[wc] = we.slotCount * plan.stride * 8;
+            }
+            var kpiPtr = (pos === 0 && matchKpiEntry) ? matchKpiEntry.cubeHandle.ptr : 0;
+            wasm.falconBuildCubes(
+              wCubePtrs, wSlotPtrs, wPlaneBytes, wChunk, kpiPtr,
+              plan.stride, plan.fastCountOff, plan.sumFieldOffs,
+              wColPtrs, wfLen, rowBinsHandle.ptr, rowIdxPtr, baseCount
+            );
+            pos += wChunk;
+          }
+          usedFused = true;
+        }
       }
+
+      if (!usedFused) {
+        refreshLiveViews();
+        var jsCanFused = plan.sumFields.length >= 1 && plan.sumFields.length <= 5;
+        if (!jsCanFused) {
+          for (var f0i = 0; f0i < list.length; ++f0i) fallbackEntries.push(list[f0i]);
+        } else {
+          while (pos < list.length) {
+            var chunk = list.slice(pos, pos + 5);
+            var ok = buildSharedCubesPass(chunk, (pos === 0 && matchKpiEntry) ? matchKpiEntry.cube : null, plan, getNumericColumn, rowIndices, rowBins, baseCount);
+            if (!ok) {
+              for (var fi = pos; fi < list.length; ++fi) {
+                list[fi].cube.fill(0);
+                fallbackEntries.push(list[fi]);
+              }
+              if (pos === 0 && matchKpiEntry) {
+                matchKpiEntry.cube.fill(0);
+                matchKpiEntry = null;
+              }
+              usedFused = false;
+              break;
+            }
+            usedFused = true;
+            pos += chunk.length;
+          }
+        }
+      }
+
       if (usedFused) {
-        if (matchKpiCube) {
+        if (matchKpiEntry) {
           kpiBuilt = true;
           if (plan.extraAvgOffs.length > 0 && plan.fastCountOff >= 0) {
+            var kCubeLive = matchKpiEntry.cube;
             for (b = 0; b <= binCount; ++b) {
-              var kv = matchKpiCube[b * plan.stride + plan.fastCountOff];
-              for (var ke = 0; ke < plan.extraAvgOffs.length; ++ke) matchKpiCube[b * plan.stride + plan.extraAvgOffs[ke]] = kv;
+              var kv = kCubeLive[b * plan.stride + plan.fastCountOff];
+              for (var ke = 0; ke < plan.extraAvgOffs.length; ++ke) kCubeLive[b * plan.stride + plan.extraAvgOffs[ke]] = kv;
             }
           }
         }
         if (plan.extraAvgOffs.length > 0 && plan.fastCountOff >= 0) {
           for (var li = 0; li < list.length; ++li) {
             var le = list[li];
+            var leCube = le.cube;
             var cells = (binCount + 1) * le.slotCount;
             for (var ci = 0, cb = 0; ci < cells; ++ci, cb += plan.stride) {
-              var lv = le.cube[cb + plan.fastCountOff];
-              for (var ee = 0; ee < plan.extraAvgOffs.length; ++ee) le.cube[cb + plan.extraAvgOffs[ee]] = lv;
+              var lv = leCube[cb + plan.fastCountOff];
+              for (var ee = 0; ee < plan.extraAvgOffs.length; ++ee) leCube[cb + plan.extraAvgOffs[ee]] = lv;
             }
           }
         }
@@ -4002,31 +4534,104 @@
 
     for (var fbi = 0; fbi < fallbackEntries.length; ++fbi) {
       var fe = fallbackEntries[fbi];
-      accumulateRowsIntoCube(fe.cube, binCount, fe.slotCount, fe.plan.stride, fe.plan, getNumericColumn, fe.slotArr, rowIndices, rowBins, baseCount);
+      var feWasmDone = false;
+      if (fe.isSplitDense && fe.cubeHandle && fe.cubeHandle.alive) {
+        var sdFLen = resolveFalconWasmCols(fe.plan);
+        if (sdFLen >= 0) {
+          var livePS = fe.getSlotArr ? fe.getSlotArr() : fe.slotArr;
+          var liveSC = fe.getSplitCodes ? fe.getSplitCodes() : fe.splitCodes;
+          var pPtr = wasm.ensureU32Ptr(livePS, n, fe.slotCache);
+          var sPtr = pPtr >= 0 ? wasm.ensureU32Ptr(liveSC, n, fe.splitCache) : -1;
+          if (pPtr >= 0 && sPtr >= 0) {
+            wasm.falconBuildSplitCube(
+              fe.cubeHandle.ptr, pPtr, sPtr, fe.splitStride, fe.slotCount * fe.plan.stride * 8,
+              fe.plan.stride, fe.plan.fastCountOff, fe.plan.sumFieldOffs,
+              wColPtrs, sdFLen, rowBinsHandle.ptr, rowIdxPtr, baseCount
+            );
+            if (fe.plan.extraAvgOffs.length > 0 && fe.plan.fastCountOff >= 0) {
+              var feCube = fe.cube;
+              var feCells = (binCount + 1) * fe.slotCount;
+              for (var fci = 0, fcb = 0; fci < feCells; ++fci, fcb += fe.plan.stride) {
+                var flv = feCube[fcb + fe.plan.fastCountOff];
+                for (var fee = 0; fee < fe.plan.extraAvgOffs.length; ++fee) feCube[fcb + fe.plan.extraAvgOffs[fee]] = flv;
+              }
+            }
+            feWasmDone = true;
+          }
+        }
+      }
+      if (!feWasmDone) {
+        refreshLiveViews();
+        accumulateRowsIntoCube(fe.cube, binCount, fe.slotCount, fe.plan.stride, fe.plan, getNumericColumn, fe.slotArr, fe.splitCodes, fe.splitStride, rowIndices, rowBins, baseCount);
+      }
     }
     if (kpiEntry && !kpiBuilt) {
-      accumulateRowsIntoCube(kpiEntry.cube, binCount, 1, kpiEntry.plan.stride, kpiEntry.plan, getNumericColumn, null, rowIndices, rowBins, baseCount);
+      refreshLiveViews();
+      accumulateRowsIntoCube(kpiEntry.cube, binCount, 1, kpiEntry.plan.stride, kpiEntry.plan, getNumericColumn, null, null, 0, rowIndices, rowBins, baseCount);
     }
 
     // Populate prefixRowCounts for groups without OP_COUNT, and compute 1D prefix sums along bins!
+    refreshLiveViews();
     cubesByGroup.forEach(function(ce) {
       if (ce.prefixRowCounts) {
         var prc = ce.prefixRowCounts;
         var sArr = ce.slotArr;
         var sCnt = ce.slotCount;
-        for (j = 0; j < baseCount; ++j) {
-          row = rowIndices ? rowIndices[j] : j;
-          prc[(rowBins[j] + 1) * sCnt + sArr[row]] += 1;
+        if (ce.splitCodes) {
+          var spC = ce.splitCodes;
+          var spS = ce.splitStride;
+          for (j = 0; j < baseCount; ++j) {
+            row = rowIndices ? rowIndices[j] : j;
+            prc[(rowBins[j] + 1) * sCnt + sArr[row] * spS + spC[row]] += 1;
+          }
+        } else {
+          for (j = 0; j < baseCount; ++j) {
+            row = rowIndices ? rowIndices[j] : j;
+            prc[(rowBins[j] + 1) * sCnt + sArr[row]] += 1;
+          }
         }
         prefixSumUint32(prc, binCount, sCnt);
       }
-      prefixSumCube(ce.cube, binCount, ce.slotCount * ce.plan.stride);
+      if (wasm && ce.cubeHandle && ce.cubeHandle.alive) {
+        wasm.falconPrefixSumF64(ce.cubeHandle.ptr, binCount, ce.slotCount * ce.plan.stride);
+      } else {
+        prefixSumCube(ce.cube, binCount, ce.slotCount * ce.plan.stride);
+      }
     });
 
-    // Free temporary rowBins array immediately!
-    rowBins = null;
+    // Free temporary rowBins handle immediately!
+    cleanupTempBuild();
 
-    var boundaryBuf = mode === 'continuous' ? new Uint32Array(Math.max(64, (baseCount >>> 6) + 64)) : null;
+    var boundaryCap = Math.max(64, (baseCount >>> 6) + 64);
+    var boundaryHandle = (mode === 'continuous' && wasm) ? wasm.allocU32(boundaryCap, function(vv) { boundaryBuf = vv; }) : null;
+    var boundaryBuf = mode === 'continuous' ? (boundaryHandle ? boundaryHandle.view : new Uint32Array(boundaryCap)) : null;
+
+    function ensureBoundaryCapacity(need, preserveLen) {
+      if (boundaryHandle && boundaryHandle.alive) {
+        if (boundaryHandle.length >= need) {
+          boundaryBuf = boundaryHandle.view;
+          return;
+        }
+        var nextCap = boundaryHandle.length;
+        while (nextCap < need) nextCap <<= 1;
+        var nextH = wasm.reallocU32(boundaryHandle, nextCap, preserveLen, function(vv) { boundaryBuf = vv; });
+        if (nextH) {
+          boundaryHandle = nextH;
+          boundaryBuf = nextH.view;
+          return;
+        }
+        var fallbackArr = new Uint32Array(nextCap);
+        if (preserveLen > 0) fallbackArr.set(boundaryHandle.view.subarray(0, preserveLen));
+        wasm.freeHandle(boundaryHandle);
+        boundaryHandle = null;
+        boundaryBuf = fallbackArr;
+        return;
+      }
+      if (boundaryBuf.length >= need) return;
+      var grown = new Uint32Array(need << 1);
+      if (preserveLen > 0) grown.set(boundaryBuf.subarray(0, preserveLen));
+      boundaryBuf = grown;
+    }
 
     function resolveRangeQuery(queryKind, lo, hi) {
       var fullLo = 0, fullHi = 0, boundaryLen = 0;
@@ -4048,14 +4653,29 @@
       }
 
       // Continuous mode
+      var liveRawVals = getRawVals ? getRawVals() : rawVals;
+      var liveBinRows = (binRowsHandle && binRowsHandle.alive) ? binRowsHandle.view : binRows;
       if (queryKind === 'exact') {
-        var eb = findContinuousBin(splitters, splitters.length, lo);
+        var eb;
+        if (useArithBins) {
+          if (lo < arithOrigin) eb = 0;
+          else if (lo >= arithLimit) eb = binCount - 1;
+          else {
+            eb = 1 + (((lo - arithOrigin) * arithScale) | 0);
+            if (eb > binCount - 2) eb = binCount - 2;
+            else if (eb < 1) eb = 1;
+          }
+        } else {
+          eb = findContinuousBin(splitters, splitters.length, lo);
+        }
         if (eb < binCount && binMin[eb] <= lo && binMax[eb] >= lo) {
           var eStart = binOffsets[eb], eEnd = binOffsets[eb + 1];
-          if (boundaryBuf.length < eEnd - eStart) boundaryBuf = new Uint32Array(eEnd - eStart);
+          ensureBoundaryCapacity(eEnd - eStart, 0);
+          liveRawVals = getRawVals ? getRawVals() : rawVals;
+          liveBinRows = (binRowsHandle && binRowsHandle.alive) ? binRowsHandle.view : binRows;
           for (var ei = eStart; ei < eEnd; ++ei) {
-            var er = binRows[ei];
-            if (rawVals[er] === lo) boundaryBuf[boundaryLen++] = er;
+            var er = liveBinRows[ei];
+            if (liveRawVals[er] === lo) boundaryBuf[boundaryLen++] = er;
           }
         }
         return { boundaryLen: boundaryLen, fullHi: 0, fullLo: 0 };
@@ -4065,6 +4685,9 @@
         return { boundaryLen: 0, fullHi: 0, fullLo: 0 };
       }
 
+      var rawPtrQ = (wasm && binRowsHandle && binRowsHandle.alive && boundaryHandle && boundaryHandle.alive && rawCol)
+        ? wasm.ensureF64Ptr(rawCol, n)
+        : -1;
       var firstFull = -1, lastFull = -1;
       var pStart, pEnd, pi, pr, pv;
       for (b = 0; b < binCount; ++b) {
@@ -4079,16 +4702,18 @@
           pStart = binOffsets[b];
           pEnd = binOffsets[b + 1];
           var need = boundaryLen + (pEnd - pStart);
-          if (boundaryBuf.length < need) {
-            var grown = new Uint32Array(need << 1);
-            grown.set(boundaryBuf.subarray(0, boundaryLen));
-            boundaryBuf = grown;
-          }
-          for (pi = pStart; pi < pEnd; ++pi) {
-            pr = binRows[pi];
-            pv = rawVals[pr];
-            if (pv >= lo && pv < hi) {
-              boundaryBuf[boundaryLen++] = pr;
+          ensureBoundaryCapacity(need, boundaryLen);
+          if (rawPtrQ >= 0 && boundaryHandle && boundaryHandle.alive) {
+            boundaryLen += wasm.falconFilterBinF64(rawPtrQ, binRowsHandle.ptr, pStart, pEnd, lo, hi, boundaryHandle.ptr + (boundaryLen << 2));
+          } else {
+            liveRawVals = getRawVals ? getRawVals() : rawVals;
+            liveBinRows = (binRowsHandle && binRowsHandle.alive) ? binRowsHandle.view : binRows;
+            for (pi = pStart; pi < pEnd; ++pi) {
+              pr = liveBinRows[pi];
+              pv = liveRawVals[pr];
+              if (pv >= lo && pv < hi) {
+                boundaryBuf[boundaryLen++] = pr;
+              }
             }
           }
         }
@@ -4105,7 +4730,6 @@
       var stride = ce.plan.stride;
       var slotCount = ce.slotCount;
       var rowStride = slotCount * stride;
-      var cube = ce.cube;
       var k;
       if (fullHi > fullLo) {
         if (slotCount === 1 && prefixTotalCount[fullHi] - prefixTotalCount[fullLo] <= 0) {
@@ -4114,8 +4738,14 @@
         }
         var oLo = fullLo * rowStride;
         var oHi = fullHi * rowStride;
-        for (k = 0; k < rowStride; ++k) {
-          data[k] = cube[oHi + k] - cube[oLo + k];
+        if (wasm && ce.cubeHandle && ce.cubeHandle.alive && targetBuffers._wasmHandle && targetBuffers._wasmHandle.alive) {
+          wasm.falconSliceSubF64(ce.cubeHandle.ptr, oLo << 3, oHi << 3, targetBuffers._wasmHandle.ptr, rowStride);
+          data = targetBuffers.data;
+        } else {
+          var cube = ce.cube;
+          for (k = 0; k < rowStride; ++k) {
+            data[k] = cube[oHi + k] - cube[oLo + k];
+          }
         }
         var cOff = ce.plan.countOffset;
         if (cOff >= 0) {
@@ -4159,7 +4789,7 @@
         info.ensureBuffers();
         applyPrefixToEntry(ce, info.buffers, fullLo, fullHi);
         if (bLen > 0) {
-          if (ce.plan.canCoScan) {
+          if (!ce.isSplitDense && ce.plan.canCoScan) {
             var pk = ce.plan.coScanKey;
             if (!bndByPlan[pk]) {
               bndByPlan[pk] = [];
@@ -4188,16 +4818,21 @@
       }
 
       if (bLen > 0) {
+        var liveBnd = (boundaryHandle && boundaryHandle.alive) ? boundaryHandle.view : boundaryBuf;
+        var bndH = (wasm && boundaryHandle && boundaryHandle.alive) ? boundaryHandle : null;
         var kpiDone = false;
         for (i = 0; i < bndPlanKeys.length; ++i) {
           var bKey = bndPlanKeys[i];
           var bList = bndByPlan[bKey];
+          for (var bri = 0; bri < bList.length; ++bri) {
+            if (bList[bri].getSlotArr) bList[bri].slotArr = bList[bri].getSlotArr();
+          }
           var matchKpi = (!kpiDone && kpiBndEntry && kpiBndEntry.plan.coScanKey === bKey) ? kpiBndEntry : null;
           if (bList.length >= 2 || matchKpi) {
-            reduceMultiGroupsIndexed(bList, matchKpi ? matchKpi.buffers : null, bList[0].plan, getNumericColumn, boundaryBuf, bLen, 1);
+            reduceMultiGroupsIndexed(bList, matchKpi ? matchKpi.buffers : null, bList[0].plan, getNumericColumn, liveBnd, bLen, 1, wasm, bndH);
             if (matchKpi) { matchKpi.commit(false); kpiDone = true; }
           } else {
-            reduceGroupedIndexed(bList[0].buffers, bList[0].plan, getNumericColumn, bList[0].slotArr, boundaryBuf, bLen, 1, bList[0].slotCount);
+            reduceGroupedIndexed(bList[0].buffers, bList[0].plan, getNumericColumn, bList[0].slotArr, liveBnd, bLen, 1, bList[0].slotCount, wasm, bndH, bList[0].slotCache, n);
           }
           for (var bi = 0; bi < bList.length; ++bi) {
             bList[bi].commit(false);
@@ -4205,11 +4840,17 @@
         }
         for (i = 0; i < bndFallback.length; ++i) {
           var bf = bndFallback[i];
-          reduceGroupedIndexed(bf.buffers, bf.plan, getNumericColumn, bf.slotArr, boundaryBuf, bLen, 1, bf.slotCount);
+          var bfSlots = bf.getSlotArr ? bf.getSlotArr() : bf.slotArr;
+          if (bf.isSplitDense) {
+            var bfSplits = bf.getSplitCodes ? bf.getSplitCodes() : bf.splitCodes;
+            reduceSplitDenseIndexed(bf.buffers, bf.plan, getNumericColumn, bfSlots, bfSplits, bf.splitStride, liveBnd, bLen, 1, bf.slotCount, wasm, bndH, bf.slotCache, bf.splitCache, n);
+          } else {
+            reduceGroupedIndexed(bf.buffers, bf.plan, getNumericColumn, bfSlots, liveBnd, bLen, 1, bf.slotCount, wasm, bndH, bf.slotCache, n);
+          }
           bf.commit(false);
         }
         if (kpiBndEntry && !kpiDone) {
-          reduceScalarIndexed(kpiBndEntry.buffers, kpiBndEntry.plan, getNumericColumn, boundaryBuf, bLen, 1);
+          reduceScalarIndexed(kpiBndEntry.buffers, kpiBndEntry.plan, getNumericColumn, liveBnd, bLen, 1, bndH);
           kpiBndEntry.commit(false);
         }
       }
@@ -4228,10 +4869,17 @@
       info.ensureBuffers();
       applyPrefixToEntry(ce, info.buffers, resolved.fullLo, resolved.fullHi);
       if (resolved.boundaryLen > 0) {
+        var liveBndS = (boundaryHandle && boundaryHandle.alive) ? boundaryHandle.view : boundaryBuf;
+        var bndHS = (wasm && boundaryHandle && boundaryHandle.alive) ? boundaryHandle : null;
         if (ce.slotCount === 1 && !info.slotArr) {
-          reduceScalarIndexed(info.buffers, ce.plan, getNumericColumn, boundaryBuf, resolved.boundaryLen, 1);
+          reduceScalarIndexed(info.buffers, ce.plan, getNumericColumn, liveBndS, resolved.boundaryLen, 1, bndHS);
+        } else if (ce.splitCodes) {
+          var liveSingleSlots = ce.getSlotArr ? ce.getSlotArr() : ce.slotArr;
+          var liveSingleSplits = ce.getSplitCodes ? ce.getSplitCodes() : ce.splitCodes;
+          reduceSplitDenseIndexed(info.buffers, ce.plan, getNumericColumn, liveSingleSlots, liveSingleSplits, ce.splitStride, liveBndS, resolved.boundaryLen, 1, ce.slotCount, wasm, bndHS, ce.slotCache, ce.splitCache, n);
         } else {
-          reduceGroupedIndexed(info.buffers, ce.plan, getNumericColumn, ce.slotArr, boundaryBuf, resolved.boundaryLen, 1, ce.slotCount);
+          var liveSlots = ce.getSlotArr ? ce.getSlotArr() : ce.slotArr;
+          reduceGroupedIndexed(info.buffers, ce.plan, getNumericColumn, liveSlots, liveBndS, resolved.boundaryLen, 1, ce.slotCount, wasm, bndHS, ce.slotCache, n);
         }
       }
       return true;
@@ -4242,9 +4890,32 @@
       return (resolved.fullHi > resolved.fullLo ? prefixTotalCount[resolved.fullHi] - prefixTotalCount[resolved.fullLo] : 0) + resolved.boundaryLen;
     }
 
+    function dispose() {
+      if (wasm) {
+        cubesByGroup.forEach(function(ce) {
+          if (ce.cubeHandle) {
+            wasm.freeHandle(ce.cubeHandle);
+            ce.cubeHandle = null;
+          }
+        });
+        if (binRowsHandle) {
+          wasm.freeHandle(binRowsHandle);
+          binRowsHandle = null;
+        }
+        if (boundaryHandle) {
+          wasm.freeHandle(boundaryHandle);
+          boundaryHandle = null;
+        }
+      }
+      cubesByGroup.clear();
+      binRows = null;
+      boundaryBuf = null;
+    }
+
     return {
       applyQueryBatch: applyQueryBatch,
       applyQuerySingle: applyQuerySingle,
+      dispose: dispose,
       hasGroup: function(groupRef) { return cubesByGroup.has(groupRef); },
       mode: mode,
       queryCount: queryCount
@@ -4844,9 +5515,3714 @@
     });
   }
 
+  // Zero-copy WASM-resident 128-bit SIMD execution engine for Crossfilter3.
+  // Opt-in alternative to the pure-JS engine: shares a single WebAssembly.Memory
+  // arena via JS TypedArray views (zero per-query copies, zero duplicate RAM for
+  // arena-allocated codes, bitsets, active row scratch, and metric AoS buffers).
+
+  var I32 = 0x7f;
+  var I64 = 0x7e;
+  var F64 = 0x7c;
+  var V128 = 0x7b;
+  var VOID = 0x40;
+
+  var PAGE_SIZE = 65536;
+  var INITIAL_PAGES = 16; // 1 MB initial arena
+  var MAX_PAGES = 32768;  // 2 GB max arena
+  var HEAP_BASE = 1024;   // Bytes 0..1023 reserved for control block
+
+  // Control block u32 indices (byte offset = index * 4):
+  //   0..4   : dPtr[0..4] (group AoS metric buffer / Falcon cube base byte pointers)
+  //   5..9   : sPtr[0..4] (group slot array byte pointers)
+  //   10..15 : colPtr[0..5] (numeric Float64Array column byte pointers)
+  //   16..21 : offBytes[0..5] (metric byte offsets = fieldOff * 8)
+  //   22..26 : planeBytes[0..4] (Falcon per-bin plane byte size = slotCount * strideBytes)
+  //   32..95 : bitsetPtr[0..63] (active bitset byte pointers for countPopN/extractN)
+  //   bytes 384..399 : 16-byte SIMD i8x16.swizzle LUT for packBitmask128U32
+  var CTRL_D_PTR_BASE = 0;
+  var CTRL_S_PTR_BASE = 20;
+  var CTRL_COL_PTR_BASE = 40;
+  var CTRL_OFF_BASE = 64;
+  var CTRL_PLANE_BASE = 88;
+  var CTRL_BITSET_BASE = 128;
+  var CTRL_BITMASK_BASE = 384;
+  var MAX_CTRL_BITSETS = 64;
+
+  function lebU(v) {
+    var out = [];
+    v = v >>> 0;
+    do {
+      var b = v & 0x7f;
+      v >>>= 7;
+      if (v) b |= 0x80;
+      out.push(b);
+    } while (v);
+    return out;
+  }
+
+  function lebS(v) {
+    var out = [];
+    var more = true;
+    while (more) {
+      var b = v & 0x7f;
+      v >>= 7;
+      if ((v === 0 && (b & 0x40) === 0) || (v === -1 && (b & 0x40) !== 0)) {
+        more = false;
+      } else {
+        b |= 0x80;
+      }
+      out.push(b);
+    }
+    return out;
+  }
+
+  function encodeStr(str) {
+    var out = lebU(str.length);
+    for (var i = 0; i < str.length; ++i) out.push(str.charCodeAt(i));
+    return out;
+  }
+
+  function encodeSec(id, payload) {
+    return [id].concat(lebU(payload.length), payload);
+  }
+
+  function simdOp(opcode) {
+    return [0xfd].concat(lebU(opcode));
+  }
+
+  function pushBytes(dst, arr) {
+    for (var i = 0; i < arr.length; ++i) dst.push(arr[i]);
+  }
+
+  function emitGet(idx) { return [0x20].concat(lebU(idx)); }
+  function emitSet(idx) { return [0x21].concat(lebU(idx)); }
+  function emitTee(idx) { return [0x22].concat(lebU(idx)); }
+  function emitI32Const(v) { return [0x41].concat(lebS(v)); }
+  function emitI64Const(v) { return [0x42].concat(lebS(v)); }
+  function emitF64Const(val) {
+    var buf = new ArrayBuffer(8);
+    new Float64Array(buf)[0] = val;
+    var u8 = new Uint8Array(buf);
+    return [0x44, u8[0], u8[1], u8[2], u8[3], u8[4], u8[5], u8[6], u8[7]];
+  }
+  function emitV128Zero() {
+    return [0xfd, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  }
+  function emitV128Const(bytes16) {
+    return [0xfd, 0x0c].concat(bytes16);
+  }
+  function emitI32Load8U(offset) { return [0x2d, 0x00].concat(lebU(offset || 0)); }
+  function emitI32Load16U(offset) { return [0x2f, 0x01].concat(lebU(offset || 0)); }
+  function emitI32Store16(offset) { return [0x3b, 0x01].concat(lebU(offset || 0)); }
+  function emitI32Load(offset) { return [0x28, 0x02].concat(lebU(offset || 0)); }
+  function emitI32Store(offset) { return [0x36, 0x02].concat(lebU(offset || 0)); }
+  function emitF64Load(offset) { return [0x2b, 0x03].concat(lebU(offset || 0)); }
+  function emitF64Store(offset) { return [0x39, 0x03].concat(lebU(offset || 0)); }
+  function emitV128Load(align, offset) { return [0xfd, 0x00, align].concat(lebU(offset || 0)); }
+  function emitV128Store(align, offset) { return [0xfd, 0x0b, align].concat(lebU(offset || 0)); }
+
+  // ============================================================================
+  // WASM Kernel Builders (128-bit SIMD + scalar fallback)
+  // ============================================================================
+
+  function buildPackExactU32(useSimd) {
+    // params: 0=codesPtr, 1=bitsPtr, 2=n, 3=target
+    // locals: 4=w, 5=fullWords, 6=p, 7=word, 8=i, 9=b, (10=vTarget:v128)
+    var b = [];
+    var locals = useSimd ? [[6, I32], [1, V128]] : [[6, I32]];
+
+    // fullWords = n >>> 5
+    pushBytes(b, emitGet(2));
+    pushBytes(b, emitI32Const(5));
+    b.push(0x76); // i32.shr_u
+    pushBytes(b, emitSet(5));
+
+    if (useSimd) {
+      pushBytes(b, emitGet(3));
+      pushBytes(b, simdOp(0x11)); // i32x4.splat
+      pushBytes(b, emitSet(10));
+    }
+
+    // w = 0
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(4));
+    // block { loop {
+    b.push(0x02, VOID, 0x03, VOID);
+    // if (w >= fullWords) break
+    pushBytes(b, emitGet(4));
+    pushBytes(b, emitGet(5));
+    b.push(0x4f, 0x0d, 0x01); // i32.ge_u, br_if 1
+
+    // p = codesPtr + (w << 7)
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(4));
+    pushBytes(b, emitI32Const(7));
+    b.push(0x74, 0x6a); // i32.shl, i32.add
+    pushBytes(b, emitSet(6));
+
+    // dst addr: bitsPtr + (w << 2)
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitGet(4));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+
+    if (useSimd) {
+      for (var chunk = 0; chunk < 8; ++chunk) {
+        pushBytes(b, emitGet(6));
+        pushBytes(b, emitV128Load(2, chunk * 16));
+        pushBytes(b, emitGet(10));
+        pushBytes(b, simdOp(0x37)); // i32x4.eq
+        pushBytes(b, simdOp(0xa4)); // i32x4.bitmask
+        if (chunk > 0) {
+          pushBytes(b, emitI32Const(chunk * 4));
+          b.push(0x74, 0x72); // i32.shl, i32.or
+        }
+      }
+    } else {
+      for (var k = 0; k < 32; ++k) {
+        pushBytes(b, emitGet(6));
+        pushBytes(b, emitI32Load(k * 4));
+        pushBytes(b, emitGet(3));
+        b.push(0x46); // i32.eq
+        if (k > 0) {
+          pushBytes(b, emitI32Const(k));
+          b.push(0x74, 0x72);
+        }
+      }
+    }
+    pushBytes(b, emitI32Store(0));
+
+    // w += 1; continue
+    pushBytes(b, emitGet(4));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(4));
+    b.push(0x0c, 0x00, 0x0b, 0x0b); // br 0, end loop, end block
+
+    // Tail: i = fullWords << 5
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(5));
+    b.push(0x74);
+    pushBytes(b, emitTee(8));
+    pushBytes(b, emitGet(2));
+    b.push(0x49, 0x04, VOID); // if (i < n)
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(7)); // word = 0
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(9)); // b = 0
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(8));
+    pushBytes(b, emitGet(2));
+    b.push(0x4f, 0x0d, 0x01); // ge_u -> break
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(8));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitI32Load(0));
+    pushBytes(b, emitGet(3));
+    b.push(0x46); // eq
+    pushBytes(b, emitGet(9));
+    b.push(0x74); // shl
+    pushBytes(b, emitGet(7));
+    b.push(0x72); // or
+    pushBytes(b, emitSet(7));
+    pushBytes(b, emitGet(8));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(8));
+    pushBytes(b, emitGet(9));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(9));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+    // store tail word
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitI32Store(0));
+    b.push(0x0b); // end if
+
+    return { locals: locals, body: b };
+  }
+
+  function buildPackMarkedU32() {
+    // params: 0=codesPtr, 1=marksPtr, 2=markVer, 3=bitsPtr, 4=n
+    // locals: 5=w, 6=fullWords, 7=p, 8=word, 9=i, 10=b
+    var b = [];
+    var locals = [[6, I32]];
+
+    pushBytes(b, emitGet(4));
+    pushBytes(b, emitI32Const(5));
+    b.push(0x76);
+    pushBytes(b, emitSet(6));
+
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(5));
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitGet(6));
+    b.push(0x4f, 0x0d, 0x01);
+
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(7));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitSet(7));
+
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+
+    for (var k = 0; k < 32; ++k) {
+      pushBytes(b, emitGet(1));
+      pushBytes(b, emitGet(7));
+      pushBytes(b, emitI32Load(k * 4));
+      pushBytes(b, emitI32Const(2));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitGet(2));
+      b.push(0x46);
+      if (k > 0) {
+        pushBytes(b, emitI32Const(k));
+        b.push(0x74, 0x72);
+      }
+    }
+    pushBytes(b, emitI32Store(0));
+
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(5));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    // Tail
+    pushBytes(b, emitGet(6));
+    pushBytes(b, emitI32Const(5));
+    b.push(0x74);
+    pushBytes(b, emitTee(9));
+    pushBytes(b, emitGet(4));
+    b.push(0x49, 0x04, VOID);
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(8));
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(10));
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(9));
+    pushBytes(b, emitGet(4));
+    b.push(0x4f, 0x0d, 0x01);
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(9));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitI32Load(0));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitI32Load(0));
+    pushBytes(b, emitGet(2));
+    b.push(0x46);
+    pushBytes(b, emitGet(10));
+    b.push(0x74);
+    pushBytes(b, emitGet(8));
+    b.push(0x72);
+    pushBytes(b, emitSet(8));
+    pushBytes(b, emitGet(9));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(9));
+    pushBytes(b, emitGet(10));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(10));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitGet(6));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitGet(8));
+    pushBytes(b, emitI32Store(0));
+    b.push(0x0b);
+
+    return { locals: locals, body: b };
+  }
+
+  function buildPackBitmask128U32(useSimd) {
+    // Packs 128-entry membership bitmask stored at CTRL_BITMASK_BASE (16 bytes) using i8x16.swizzle SIMD!
+    // params: 0=codesPtr, 1=bitsPtr, 2=n
+    // i32 locals: 3=w, 4=fullWords, 5=p, 6=word, 7=i, 8=b, 9=c
+    // v128 locals (if useSimd): 10=vLut, 11=vBitLut, 12=vSeven, 13=vZero, 14=vC8
+    var b = [];
+    var locals = useSimd ? [[7, I32], [5, V128]] : [[7, I32]];
+
+    pushBytes(b, emitGet(2));
+    pushBytes(b, emitI32Const(5));
+    b.push(0x76);
+    pushBytes(b, emitSet(4)); // fullWords = n >>> 5
+
+    if (useSimd) {
+      pushBytes(b, emitI32Const(CTRL_BITMASK_BASE));
+      pushBytes(b, emitV128Load(0, 0));
+      pushBytes(b, emitSet(10)); // vLut
+      pushBytes(b, emitV128Const([1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0]));
+      pushBytes(b, emitSet(11)); // vBitLut
+      pushBytes(b, emitI32Const(7));
+      pushBytes(b, simdOp(0x0f)); // i8x16.splat(7)
+      pushBytes(b, emitSet(12)); // vSeven
+      pushBytes(b, emitV128Zero());
+      pushBytes(b, emitSet(13)); // vZero
+    }
+
+    function emitHalf16(byteOff) {
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitV128Load(2, byteOff));
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitV128Load(2, byteOff + 16));
+      pushBytes(b, simdOp(0x86)); // i16x8.narrow_i32x4_u
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitV128Load(2, byteOff + 32));
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitV128Load(2, byteOff + 48));
+      pushBytes(b, simdOp(0x86)); // i16x8.narrow_i32x4_u
+      pushBytes(b, simdOp(0x66)); // i8x16.narrow_i16x8_u
+      pushBytes(b, emitSet(14));  // vC8
+
+      // byteVal = i8x16.swizzle(vLut, i8x16.shr_u(vC8, 3))
+      pushBytes(b, emitGet(10));
+      pushBytes(b, emitGet(14));
+      pushBytes(b, emitI32Const(3));
+      pushBytes(b, simdOp(0x6d));
+      pushBytes(b, simdOp(0x0e));
+
+      // bitMask = i8x16.swizzle(vBitLut, v128.and(vC8, vSeven))
+      pushBytes(b, emitGet(11));
+      pushBytes(b, emitGet(14));
+      pushBytes(b, emitGet(12));
+      pushBytes(b, simdOp(0x4e));
+      pushBytes(b, simdOp(0x0e));
+
+      // i8x16.bitmask(i8x16.ne(v128.and(byteVal, bitMask), vZero))
+      pushBytes(b, simdOp(0x4e));
+      pushBytes(b, emitGet(13));
+      pushBytes(b, simdOp(0x24));
+      pushBytes(b, simdOp(0x64));
+    }
+
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(3));
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitSet(5)); // p = codesPtr
+
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitGet(4));
+    b.push(0x4f, 0x0d, 0x01);
+
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a); // dst = bitsPtr + (w << 2)
+
+    if (useSimd) {
+      emitHalf16(0);
+      emitHalf16(64);
+      pushBytes(b, emitI32Const(16));
+      b.push(0x74, 0x72); // lo16 | (hi16 << 16)
+    } else {
+      for (var k = 0; k < 32; ++k) {
+        pushBytes(b, emitGet(5));
+        pushBytes(b, emitI32Load(k * 4));
+        pushBytes(b, emitTee(9));
+        pushBytes(b, emitI32Const(3));
+        b.push(0x76); // c >>> 3
+        pushBytes(b, emitI32Load8U(CTRL_BITMASK_BASE));
+        pushBytes(b, emitGet(9));
+        pushBytes(b, emitI32Const(7));
+        b.push(0x71, 0x76); // byte >>> (c & 7)
+        pushBytes(b, emitI32Const(1));
+        b.push(0x71);
+        if (k > 0) {
+          pushBytes(b, emitI32Const(k));
+          b.push(0x74, 0x72);
+        }
+      }
+    }
+    pushBytes(b, emitI32Store(0));
+
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(128));
+    b.push(0x6a);
+    pushBytes(b, emitSet(5));
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(3));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    // Tail
+    pushBytes(b, emitGet(4));
+    pushBytes(b, emitI32Const(5));
+    b.push(0x74);
+    pushBytes(b, emitTee(7));
+    pushBytes(b, emitGet(2));
+    b.push(0x49, 0x04, VOID);
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(6));
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(8));
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitGet(2));
+    b.push(0x4f, 0x0d, 0x01);
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitI32Load(0));
+    pushBytes(b, emitTee(9));
+    pushBytes(b, emitI32Const(3));
+    b.push(0x76);
+    pushBytes(b, emitI32Load8U(CTRL_BITMASK_BASE));
+    pushBytes(b, emitGet(9));
+    pushBytes(b, emitI32Const(7));
+    b.push(0x71, 0x76);
+    pushBytes(b, emitI32Const(1));
+    b.push(0x71);
+    pushBytes(b, emitGet(8));
+    b.push(0x74);
+    pushBytes(b, emitGet(6));
+    b.push(0x72);
+    pushBytes(b, emitSet(6));
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(7));
+    pushBytes(b, emitGet(8));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(8));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitGet(4));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitGet(6));
+    pushBytes(b, emitI32Store(0));
+    b.push(0x0b);
+
+    return { locals: locals, body: b };
+  }
+
+  function buildPackExactF64(useSimd) {
+    // params: 0=valsPtr:i32, 1=bitsPtr:i32, 2=n:i32, 3=target:f64 -> i32 matchedCount
+    // locals: 4=w, 5=fullWords, 6=p, 7=word, 8=i, 9=b, 10=matched, (11=vTarget:v128)
+    var b = [];
+    var locals = useSimd ? [[7, I32], [1, V128]] : [[7, I32]];
+
+    pushBytes(b, emitGet(2));
+    pushBytes(b, emitI32Const(5));
+    b.push(0x76);
+    pushBytes(b, emitSet(5));
+
+    if (useSimd) {
+      pushBytes(b, emitGet(3));
+      pushBytes(b, simdOp(0x14)); // f64x2.splat
+      pushBytes(b, emitSet(11));
+    }
+
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(4));
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(10));
+
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(4));
+    pushBytes(b, emitGet(5));
+    b.push(0x4f, 0x0d, 0x01);
+
+    // p = valsPtr + (w << 8) (32 * 8 = 256 bytes)
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(4));
+    pushBytes(b, emitI32Const(8));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitSet(6));
+
+    if (useSimd) {
+      for (var chunk = 0; chunk < 16; ++chunk) {
+        pushBytes(b, emitGet(6));
+        pushBytes(b, emitV128Load(3, chunk * 16));
+        pushBytes(b, emitGet(11));
+        pushBytes(b, simdOp(0x41)); // f64x2.eq
+        pushBytes(b, simdOp(0xc4)); // i64x2.bitmask
+        if (chunk > 0) {
+          pushBytes(b, emitI32Const(chunk * 2));
+          b.push(0x74, 0x72);
+        }
+      }
+    } else {
+      for (var k = 0; k < 32; ++k) {
+        pushBytes(b, emitGet(6));
+        pushBytes(b, emitF64Load(k * 8));
+        pushBytes(b, emitGet(3));
+        b.push(0x61); // f64.eq
+        if (k > 0) {
+          pushBytes(b, emitI32Const(k));
+          b.push(0x74, 0x72);
+        }
+      }
+    }
+    pushBytes(b, emitSet(7));
+
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitGet(4));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitI32Store(0));
+
+    pushBytes(b, emitGet(10));
+    pushBytes(b, emitGet(7));
+    b.push(0x69, 0x6a); // i32.popcnt, i32.add
+    pushBytes(b, emitSet(10));
+
+    pushBytes(b, emitGet(4));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(4));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    // Tail
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(5));
+    b.push(0x74);
+    pushBytes(b, emitTee(8));
+    pushBytes(b, emitGet(2));
+    b.push(0x49, 0x04, VOID);
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(7));
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(9));
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(8));
+    pushBytes(b, emitGet(2));
+    b.push(0x4f, 0x0d, 0x01);
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(8));
+    pushBytes(b, emitI32Const(3));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitF64Load(0));
+    pushBytes(b, emitGet(3));
+    b.push(0x61); // f64.eq
+    pushBytes(b, emitGet(9));
+    b.push(0x74);
+    pushBytes(b, emitGet(7));
+    b.push(0x72);
+    pushBytes(b, emitSet(7));
+    pushBytes(b, emitGet(8));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(8));
+    pushBytes(b, emitGet(9));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(9));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitI32Store(0));
+    pushBytes(b, emitGet(10));
+    pushBytes(b, emitGet(7));
+    b.push(0x69, 0x6a);
+    pushBytes(b, emitSet(10));
+    b.push(0x0b);
+
+    pushBytes(b, emitGet(10));
+    return { locals: locals, body: b };
+  }
+
+  function buildPackRangeF64(useSimd) {
+    // params: 0=valsPtr:i32, 1=bitsPtr:i32, 2=n:i32, 3=lo:f64, 4=hi:f64 -> i32 matchedCount
+    // locals: 5=w, 6=fullWords, 7=p, 8=word, 9=i, 10=b, 11=matched, 12=val:f64,
+    //         (SIMD: 13=vLo:v128, 14=vHi:v128, 15=vTmp:v128)
+    var b = [];
+    var locals = useSimd ? [[7, I32], [1, F64], [3, V128]] : [[7, I32], [1, F64]];
+
+    pushBytes(b, emitGet(2));
+    pushBytes(b, emitI32Const(5));
+    b.push(0x76);
+    pushBytes(b, emitSet(6));
+
+    if (useSimd) {
+      pushBytes(b, emitGet(3));
+      pushBytes(b, simdOp(0x14)); // f64x2.splat
+      pushBytes(b, emitSet(13));
+      pushBytes(b, emitGet(4));
+      pushBytes(b, simdOp(0x14));
+      pushBytes(b, emitSet(14));
+    }
+
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(5));
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(11));
+
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitGet(6));
+    b.push(0x4f, 0x0d, 0x01);
+
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(8));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitSet(7));
+
+    if (useSimd) {
+      for (var chunk = 0; chunk < 16; ++chunk) {
+        pushBytes(b, emitGet(7));
+        pushBytes(b, emitV128Load(3, chunk * 16));
+        pushBytes(b, emitTee(15));
+        pushBytes(b, emitGet(13));
+        pushBytes(b, simdOp(0x46)); // f64x2.ge
+        pushBytes(b, emitGet(15));
+        pushBytes(b, emitGet(14));
+        pushBytes(b, simdOp(0x43)); // f64x2.lt
+        pushBytes(b, simdOp(0x4e)); // v128.and
+        pushBytes(b, simdOp(0xc4)); // i64x2.bitmask
+        if (chunk > 0) {
+          pushBytes(b, emitI32Const(chunk * 2));
+          b.push(0x74, 0x72);
+        }
+      }
+    } else {
+      for (var k = 0; k < 32; ++k) {
+        pushBytes(b, emitGet(7));
+        pushBytes(b, emitF64Load(k * 8));
+        pushBytes(b, emitTee(12));
+        pushBytes(b, emitGet(3));
+        b.push(0x66); // f64.ge
+        pushBytes(b, emitGet(12));
+        pushBytes(b, emitGet(4));
+        b.push(0x63, 0x71); // f64.lt, i32.and
+        if (k > 0) {
+          pushBytes(b, emitI32Const(k));
+          b.push(0x74, 0x72);
+        }
+      }
+    }
+    pushBytes(b, emitSet(8));
+
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitGet(8));
+    pushBytes(b, emitI32Store(0));
+
+    pushBytes(b, emitGet(11));
+    pushBytes(b, emitGet(8));
+    b.push(0x69, 0x6a);
+    pushBytes(b, emitSet(11));
+
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(5));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    // Tail
+    pushBytes(b, emitGet(6));
+    pushBytes(b, emitI32Const(5));
+    b.push(0x74);
+    pushBytes(b, emitTee(9));
+    pushBytes(b, emitGet(2));
+    b.push(0x49, 0x04, VOID);
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(8));
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(10));
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(9));
+    pushBytes(b, emitGet(2));
+    b.push(0x4f, 0x0d, 0x01);
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(9));
+    pushBytes(b, emitI32Const(3));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitF64Load(0));
+    pushBytes(b, emitTee(12));
+    pushBytes(b, emitGet(3));
+    b.push(0x66);
+    pushBytes(b, emitGet(12));
+    pushBytes(b, emitGet(4));
+    b.push(0x63, 0x71);
+    pushBytes(b, emitGet(10));
+    b.push(0x74);
+    pushBytes(b, emitGet(8));
+    b.push(0x72);
+    pushBytes(b, emitSet(8));
+    pushBytes(b, emitGet(9));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(9));
+    pushBytes(b, emitGet(10));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(10));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitGet(6));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitGet(8));
+    pushBytes(b, emitI32Store(0));
+    pushBytes(b, emitGet(11));
+    pushBytes(b, emitGet(8));
+    b.push(0x69, 0x6a);
+    pushBytes(b, emitSet(11));
+    b.push(0x0b);
+
+    pushBytes(b, emitGet(11));
+    return { locals: locals, body: b };
+  }
+
+  function buildCountPopFixed(numBitsets, useSimd) {
+    // params: 0..numBitsets-1 = b0..bK, numBitsets = wordCount -> i32 total
+    // locals: L0=total, L1=j, L2=limit, (SIMD: L3=vAcc:v128)
+    var wcParam = numBitsets;
+    var totalL = numBitsets + 1;
+    var jL = numBitsets + 2;
+    var limL = numBitsets + 3;
+    var vAccL = numBitsets + 4;
+    var b = [];
+    var locals = useSimd ? [[3, I32], [1, V128]] : [[3, I32]];
+
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(totalL));
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(jL));
+
+    if (useSimd) {
+      // lim = (wordCount & ~3) << 2  (bytes covered by v128 loop)
+      pushBytes(b, emitGet(wcParam));
+      pushBytes(b, emitI32Const(-4));
+      b.push(0x71); // and
+      pushBytes(b, emitI32Const(2));
+      b.push(0x74); // shl 2
+      pushBytes(b, emitSet(limL));
+
+      pushBytes(b, emitV128Zero());
+      pushBytes(b, emitSet(vAccL));
+
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(jL));
+      pushBytes(b, emitGet(limL));
+      b.push(0x4f, 0x0d, 0x01);
+
+      // v = b0[j] & b1[j] & ...
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitGet(jL));
+      b.push(0x6a);
+      pushBytes(b, emitV128Load(2, 0));
+      for (var s = 1; s < numBitsets; ++s) {
+        pushBytes(b, emitGet(s));
+        pushBytes(b, emitGet(jL));
+        b.push(0x6a);
+        pushBytes(b, emitV128Load(2, 0));
+        pushBytes(b, simdOp(0x4e)); // v128.and
+      }
+      pushBytes(b, simdOp(0x62)); // i8x16.popcnt
+      pushBytes(b, simdOp(0x7c)); // i16x8.extadd_pairwise_i8x16_u
+      pushBytes(b, simdOp(0x7e)); // i32x4.extadd_pairwise_i16x8_u
+      pushBytes(b, emitGet(vAccL));
+      pushBytes(b, simdOp(0xae)); // i32x4.add
+      pushBytes(b, emitSet(vAccL));
+
+      pushBytes(b, emitGet(jL));
+      pushBytes(b, emitI32Const(16));
+      b.push(0x6a);
+      pushBytes(b, emitSet(jL));
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+      // total = sum of 4 i32 lanes of vAcc
+      for (var lane = 0; lane < 4; ++lane) {
+        pushBytes(b, emitGet(vAccL));
+        pushBytes(b, simdOp(0x1b));
+        b.push(lane);
+        if (lane > 0) b.push(0x6a);
+      }
+      pushBytes(b, emitSet(totalL));
+    }
+
+    // Scalar tail (bytes jL .. wordCount << 2)
+    pushBytes(b, emitGet(wcParam));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74);
+    pushBytes(b, emitSet(limL));
+
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(jL));
+    pushBytes(b, emitGet(limL));
+    b.push(0x4f, 0x0d, 0x01);
+
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(jL));
+    b.push(0x6a);
+    pushBytes(b, emitI32Load(0));
+    for (var t = 1; t < numBitsets; ++t) {
+      pushBytes(b, emitGet(t));
+      pushBytes(b, emitGet(jL));
+      b.push(0x6a);
+      pushBytes(b, emitI32Load(0));
+      b.push(0x71);
+    }
+    b.push(0x69); // i32.popcnt
+    pushBytes(b, emitGet(totalL));
+    b.push(0x6a);
+    pushBytes(b, emitSet(totalL));
+
+    pushBytes(b, emitGet(jL));
+    pushBytes(b, emitI32Const(4));
+    b.push(0x6a);
+    pushBytes(b, emitSet(jL));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    pushBytes(b, emitGet(totalL));
+    return { locals: locals, body: b };
+  }
+
+  function buildCountPopN(useSimd) {
+    // params: 0=bitsetCount, 1=wordCount -> i32 total (reads bitsetPtrs from CTRL_BITSET_BASE)
+    // locals: 2=total, 3=j, 4=lim, 5=k, 6=w, 7=b0, (SIMD: 8=vAcc:v128, 9=vCur:v128)
+    var b = [];
+    var locals = useSimd ? [[6, I32], [2, V128]] : [[6, I32]];
+
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(2));
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(3));
+    pushBytes(b, emitI32Const(CTRL_BITSET_BASE));
+    pushBytes(b, emitI32Load(0));
+    pushBytes(b, emitSet(7)); // b0
+
+    if (useSimd) {
+      pushBytes(b, emitGet(1));
+      pushBytes(b, emitI32Const(-4));
+      b.push(0x71);
+      pushBytes(b, emitI32Const(2));
+      b.push(0x74);
+      pushBytes(b, emitSet(4));
+      pushBytes(b, emitV128Zero());
+      pushBytes(b, emitSet(8));
+
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(3));
+      pushBytes(b, emitGet(4));
+      b.push(0x4f, 0x0d, 0x01);
+
+      pushBytes(b, emitGet(7));
+      pushBytes(b, emitGet(3));
+      b.push(0x6a);
+      pushBytes(b, emitV128Load(2, 0));
+      pushBytes(b, emitSet(9));
+
+      pushBytes(b, emitI32Const(1));
+      pushBytes(b, emitSet(5));
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitGet(0));
+      b.push(0x4f, 0x0d, 0x01);
+      pushBytes(b, emitGet(9));
+      pushBytes(b, emitI32Const(CTRL_BITSET_BASE));
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitI32Const(2));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitGet(3));
+      b.push(0x6a);
+      pushBytes(b, emitV128Load(2, 0));
+      pushBytes(b, simdOp(0x4e)); // v128.and
+      pushBytes(b, emitSet(9));
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitSet(5));
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+      pushBytes(b, emitGet(9));
+      pushBytes(b, simdOp(0x62));
+      pushBytes(b, simdOp(0x7c));
+      pushBytes(b, simdOp(0x7e));
+      pushBytes(b, emitGet(8));
+      pushBytes(b, simdOp(0xae));
+      pushBytes(b, emitSet(8));
+
+      pushBytes(b, emitGet(3));
+      pushBytes(b, emitI32Const(16));
+      b.push(0x6a);
+      pushBytes(b, emitSet(3));
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+      for (var lane = 0; lane < 4; ++lane) {
+        pushBytes(b, emitGet(8));
+        pushBytes(b, simdOp(0x1b));
+        b.push(lane);
+        if (lane > 0) b.push(0x6a);
+      }
+      pushBytes(b, emitSet(2));
+    }
+
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74);
+    pushBytes(b, emitSet(4));
+
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitGet(4));
+    b.push(0x4f, 0x0d, 0x01);
+
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitGet(3));
+    b.push(0x6a);
+    pushBytes(b, emitI32Load(0));
+    pushBytes(b, emitSet(6));
+
+    pushBytes(b, emitI32Const(1));
+    pushBytes(b, emitSet(5));
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitGet(0));
+    b.push(0x4f, 0x0d, 0x01);
+    pushBytes(b, emitGet(6));
+    b.push(0x45, 0x0d, 0x01); // w == 0 -> break
+    pushBytes(b, emitGet(6));
+    pushBytes(b, emitI32Const(CTRL_BITSET_BASE));
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitI32Load(0));
+    pushBytes(b, emitGet(3));
+    b.push(0x6a);
+    pushBytes(b, emitI32Load(0));
+    b.push(0x71);
+    pushBytes(b, emitSet(6));
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(5));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    pushBytes(b, emitGet(6));
+    b.push(0x69);
+    pushBytes(b, emitGet(2));
+    b.push(0x6a);
+    pushBytes(b, emitSet(2));
+
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitI32Const(4));
+    b.push(0x6a);
+    pushBytes(b, emitSet(3));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    pushBytes(b, emitGet(2));
+    return { locals: locals, body: b };
+  }
+
+  function emitDrainI64Lane(b, w64L, baseL, outCurL, baseAdd) {
+    pushBytes(b, emitGet(w64L));
+    pushBytes(b, emitI64Const(0));
+    b.push(0x52, 0x04, VOID); // if (w64 != 0)
+    if (baseAdd) {
+      pushBytes(b, emitGet(baseL));
+      pushBytes(b, emitI32Const(baseAdd));
+      b.push(0x6a);
+      pushBytes(b, emitSet(baseL));
+    }
+    b.push(0x03, VOID); // do {
+    pushBytes(b, emitGet(outCurL));
+    pushBytes(b, emitGet(baseL));
+    pushBytes(b, emitGet(w64L));
+    b.push(0x7a, 0xa7, 0x6a); // i64.ctz -> i32.wrap_i64 -> + base
+    pushBytes(b, emitI32Store(0));
+    pushBytes(b, emitGet(outCurL));
+    pushBytes(b, emitI32Const(4));
+    b.push(0x6a);
+    pushBytes(b, emitSet(outCurL));
+    pushBytes(b, emitGet(w64L));
+    pushBytes(b, emitGet(w64L));
+    pushBytes(b, emitI64Const(1));
+    b.push(0x7d, 0x83); // w64 & (w64 - 1)
+    pushBytes(b, emitTee(w64L));
+    pushBytes(b, emitI64Const(0));
+    b.push(0x52, 0x0d, 0x00, 0x0b); // br_if (w64 != 0)
+    b.push(0x0b);
+  }
+
+  function buildExtractFixed(numBitsets, isExcluded, useSimd) {
+    // Active params:   0..numBitsets-1 = b0..bK, numBitsets = wordCount, numBitsets+1 = outPtr -> i32 count
+    // Excluded params: 0..numBitsets-1 = b0..bK, numBitsets = wordCount, numBitsets+1 = tailMask, numBitsets+2 = outPtr -> i32 count
+    var wcP = numBitsets;
+    var tailP = isExcluded ? numBitsets + 1 : -1;
+    var outP = isExcluded ? numBitsets + 2 : numBitsets + 1;
+    var outCurL = outP + 1;
+    var jL = outP + 2;
+    var vecEndL = outP + 3;
+    var wL = outP + 4;
+    var baseL = outP + 5;
+    var lastL = outP + 6;
+    var byteOffL = outP + 7;
+    var w64L = outP + 8;
+    var vecL = outP + 9;
+    var b = [];
+    var locals = useSimd ? [[7, I32], [1, I64], [1, V128]] : [[7, I32]];
+    var s;
+
+    pushBytes(b, emitGet(outP));
+    pushBytes(b, emitSet(outCurL));
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(jL));
+    if (isExcluded) {
+      pushBytes(b, emitGet(wcP));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6b);
+      pushBytes(b, emitSet(lastL));
+    }
+
+    if (useSimd) {
+      if (isExcluded) {
+        pushBytes(b, emitGet(wcP));
+        pushBytes(b, emitI32Const(0));
+        b.push(0x4b, 0x04, VOID); // if (wordCount > 0)
+        pushBytes(b, emitGet(lastL));
+        pushBytes(b, emitI32Const(-4));
+        b.push(0x71);
+        pushBytes(b, emitSet(vecEndL));
+        b.push(0x0b);
+      } else {
+        pushBytes(b, emitGet(wcP));
+        pushBytes(b, emitI32Const(-4));
+        b.push(0x71);
+        pushBytes(b, emitSet(vecEndL));
+      }
+
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(jL));
+      pushBytes(b, emitGet(vecEndL));
+      b.push(0x4f, 0x0d, 0x01);
+
+      pushBytes(b, emitGet(jL));
+      pushBytes(b, emitI32Const(2));
+      b.push(0x74);
+      pushBytes(b, emitSet(byteOffL));
+
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitGet(byteOffL));
+      b.push(0x6a);
+      pushBytes(b, emitV128Load(2, 0));
+      for (s = 1; s < numBitsets; ++s) {
+        pushBytes(b, emitGet(s));
+        pushBytes(b, emitGet(byteOffL));
+        b.push(0x6a);
+        pushBytes(b, emitV128Load(2, 0));
+        pushBytes(b, simdOp(0x4e)); // v128.and
+      }
+      if (isExcluded) {
+        pushBytes(b, simdOp(0x4d)); // v128.not
+      }
+      pushBytes(b, emitTee(vecL));
+      pushBytes(b, simdOp(0x53)); // v128.any_true
+      b.push(0x04, VOID);
+
+      pushBytes(b, emitGet(jL));
+      pushBytes(b, emitI32Const(5));
+      b.push(0x74);
+      pushBytes(b, emitSet(baseL));
+
+      pushBytes(b, emitGet(vecL));
+      pushBytes(b, simdOp(0x1d));
+      b.push(0); // i64x2.extract_lane 0
+      pushBytes(b, emitSet(w64L));
+      emitDrainI64Lane(b, w64L, baseL, outCurL, 0);
+
+      pushBytes(b, emitGet(vecL));
+      pushBytes(b, simdOp(0x1d));
+      b.push(1); // i64x2.extract_lane 1
+      pushBytes(b, emitSet(w64L));
+      emitDrainI64Lane(b, w64L, baseL, outCurL, 64);
+
+      b.push(0x0b); // end if any_true
+
+      pushBytes(b, emitGet(jL));
+      pushBytes(b, emitI32Const(4));
+      b.push(0x6a);
+      pushBytes(b, emitSet(jL));
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+    }
+
+    // Scalar tail (0..3 words, or full loop if !useSimd)
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(jL));
+    pushBytes(b, emitGet(wcP));
+    b.push(0x4f, 0x0d, 0x01);
+
+    pushBytes(b, emitGet(jL));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74);
+    pushBytes(b, emitSet(byteOffL));
+
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(byteOffL));
+    b.push(0x6a);
+    pushBytes(b, emitI32Load(0));
+    for (s = 1; s < numBitsets; ++s) {
+      pushBytes(b, emitGet(s));
+      pushBytes(b, emitGet(byteOffL));
+      b.push(0x6a);
+      pushBytes(b, emitI32Load(0));
+      b.push(0x71);
+    }
+    if (isExcluded) {
+      pushBytes(b, emitI32Const(-1));
+      b.push(0x73);
+      pushBytes(b, emitTee(wL));
+      pushBytes(b, emitGet(jL));
+      pushBytes(b, emitGet(lastL));
+      b.push(0x46, 0x04, VOID);
+      pushBytes(b, emitGet(wL));
+      pushBytes(b, emitGet(tailP));
+      b.push(0x71);
+      pushBytes(b, emitSet(wL));
+      b.push(0x0b);
+    } else {
+      pushBytes(b, emitSet(wL));
+    }
+
+    pushBytes(b, emitGet(wL));
+    b.push(0x04, VOID);
+    pushBytes(b, emitGet(jL));
+    pushBytes(b, emitI32Const(5));
+    b.push(0x74);
+    pushBytes(b, emitSet(baseL));
+
+    b.push(0x03, VOID);
+    pushBytes(b, emitGet(outCurL));
+    pushBytes(b, emitGet(baseL));
+    pushBytes(b, emitGet(wL));
+    b.push(0x68, 0x6a);
+    pushBytes(b, emitI32Store(0));
+    pushBytes(b, emitGet(outCurL));
+    pushBytes(b, emitI32Const(4));
+    b.push(0x6a);
+    pushBytes(b, emitSet(outCurL));
+    pushBytes(b, emitGet(wL));
+    pushBytes(b, emitGet(wL));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6b, 0x71);
+    pushBytes(b, emitTee(wL));
+    b.push(0x0d, 0x00, 0x0b);
+    b.push(0x0b);
+
+    pushBytes(b, emitGet(jL));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(jL));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    pushBytes(b, emitGet(outCurL));
+    pushBytes(b, emitGet(outP));
+    b.push(0x6b);
+    pushBytes(b, emitI32Const(2));
+    b.push(0x76); // (outCur - outPtr) >>> 2
+    return { locals: locals, body: b };
+  }
+
+  function buildExtractN(isExcluded, useSimd) {
+    // Active:   0=bitsetCount, 1=wordCount, 2=outPtr -> i32 count
+    // Excluded: 0=bitsetCount, 1=wordCount, 2=tailMask, 3=outPtr -> i32 count
+    var tailP = isExcluded ? 2 : -1;
+    var outP = isExcluded ? 3 : 2;
+    var outCurL = outP + 1;
+    var jL = outP + 2;
+    var vecEndL = outP + 3;
+    var wL = outP + 4;
+    var baseL = outP + 5;
+    var kL = outP + 6;
+    var b0L = outP + 7;
+    var lastL = outP + 8;
+    var byteOffL = outP + 9;
+    var w64L = outP + 10;
+    var vecL = outP + 11;
+    var b = [];
+    var locals = useSimd ? [[9, I32], [1, I64], [1, V128]] : [[9, I32]];
+
+    pushBytes(b, emitGet(outP));
+    pushBytes(b, emitSet(outCurL));
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(jL));
+    pushBytes(b, emitI32Const(CTRL_BITSET_BASE));
+    pushBytes(b, emitI32Load(0));
+    pushBytes(b, emitSet(b0L));
+    if (isExcluded) {
+      pushBytes(b, emitGet(1));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6b);
+      pushBytes(b, emitSet(lastL));
+    }
+
+    if (useSimd) {
+      if (isExcluded) {
+        pushBytes(b, emitGet(1));
+        pushBytes(b, emitI32Const(0));
+        b.push(0x4b, 0x04, VOID);
+        pushBytes(b, emitGet(lastL));
+        pushBytes(b, emitI32Const(-4));
+        b.push(0x71);
+        pushBytes(b, emitSet(vecEndL));
+        b.push(0x0b);
+      } else {
+        pushBytes(b, emitGet(1));
+        pushBytes(b, emitI32Const(-4));
+        b.push(0x71);
+        pushBytes(b, emitSet(vecEndL));
+      }
+
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(jL));
+      pushBytes(b, emitGet(vecEndL));
+      b.push(0x4f, 0x0d, 0x01);
+
+      pushBytes(b, emitGet(jL));
+      pushBytes(b, emitI32Const(2));
+      b.push(0x74);
+      pushBytes(b, emitSet(byteOffL));
+
+      pushBytes(b, emitGet(b0L));
+      pushBytes(b, emitGet(byteOffL));
+      b.push(0x6a);
+      pushBytes(b, emitV128Load(2, 0));
+      pushBytes(b, emitSet(vecL));
+
+      pushBytes(b, emitI32Const(1));
+      pushBytes(b, emitSet(kL));
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(kL));
+      pushBytes(b, emitGet(0));
+      b.push(0x4f, 0x0d, 0x01);
+      pushBytes(b, emitGet(vecL));
+      pushBytes(b, simdOp(0x53)); // any_true
+      b.push(0x45, 0x0d, 0x01); // break early if already all-zero
+      pushBytes(b, emitGet(vecL));
+      pushBytes(b, emitI32Const(CTRL_BITSET_BASE));
+      pushBytes(b, emitGet(kL));
+      pushBytes(b, emitI32Const(2));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitGet(byteOffL));
+      b.push(0x6a);
+      pushBytes(b, emitV128Load(2, 0));
+      pushBytes(b, simdOp(0x4e)); // v128.and
+      pushBytes(b, emitSet(vecL));
+      pushBytes(b, emitGet(kL));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitSet(kL));
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+      if (isExcluded) {
+        pushBytes(b, emitGet(vecL));
+        pushBytes(b, simdOp(0x4d)); // v128.not
+        pushBytes(b, emitSet(vecL));
+      }
+
+      pushBytes(b, emitGet(vecL));
+      pushBytes(b, simdOp(0x53));
+      b.push(0x04, VOID);
+      pushBytes(b, emitGet(jL));
+      pushBytes(b, emitI32Const(5));
+      b.push(0x74);
+      pushBytes(b, emitSet(baseL));
+      pushBytes(b, emitGet(vecL));
+      pushBytes(b, simdOp(0x1d));
+      b.push(0);
+      pushBytes(b, emitSet(w64L));
+      emitDrainI64Lane(b, w64L, baseL, outCurL, 0);
+      pushBytes(b, emitGet(vecL));
+      pushBytes(b, simdOp(0x1d));
+      b.push(1);
+      pushBytes(b, emitSet(w64L));
+      emitDrainI64Lane(b, w64L, baseL, outCurL, 64);
+      b.push(0x0b);
+
+      pushBytes(b, emitGet(jL));
+      pushBytes(b, emitI32Const(4));
+      b.push(0x6a);
+      pushBytes(b, emitSet(jL));
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+    }
+
+    // Scalar tail
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(jL));
+    pushBytes(b, emitGet(1));
+    b.push(0x4f, 0x0d, 0x01);
+
+    pushBytes(b, emitGet(jL));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74);
+    pushBytes(b, emitSet(byteOffL));
+
+    pushBytes(b, emitGet(b0L));
+    pushBytes(b, emitGet(byteOffL));
+    b.push(0x6a);
+    pushBytes(b, emitI32Load(0));
+    pushBytes(b, emitSet(wL));
+
+    pushBytes(b, emitI32Const(1));
+    pushBytes(b, emitSet(kL));
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(kL));
+    pushBytes(b, emitGet(0));
+    b.push(0x4f, 0x0d, 0x01);
+    pushBytes(b, emitGet(wL));
+    b.push(0x45, 0x0d, 0x01);
+    pushBytes(b, emitGet(wL));
+    pushBytes(b, emitI32Const(CTRL_BITSET_BASE));
+    pushBytes(b, emitGet(kL));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitI32Load(0));
+    pushBytes(b, emitGet(byteOffL));
+    b.push(0x6a);
+    pushBytes(b, emitI32Load(0));
+    b.push(0x71);
+    pushBytes(b, emitSet(wL));
+    pushBytes(b, emitGet(kL));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(kL));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    if (isExcluded) {
+      pushBytes(b, emitGet(wL));
+      pushBytes(b, emitI32Const(-1));
+      b.push(0x73);
+      pushBytes(b, emitSet(wL));
+      pushBytes(b, emitGet(jL));
+      pushBytes(b, emitGet(lastL));
+      b.push(0x46, 0x04, VOID);
+      pushBytes(b, emitGet(wL));
+      pushBytes(b, emitGet(tailP));
+      b.push(0x71);
+      pushBytes(b, emitSet(wL));
+      b.push(0x0b);
+    }
+
+    pushBytes(b, emitGet(wL));
+    b.push(0x04, VOID);
+    pushBytes(b, emitGet(jL));
+    pushBytes(b, emitI32Const(5));
+    b.push(0x74);
+    pushBytes(b, emitSet(baseL));
+    b.push(0x03, VOID);
+    pushBytes(b, emitGet(outCurL));
+    pushBytes(b, emitGet(baseL));
+    pushBytes(b, emitGet(wL));
+    b.push(0x68, 0x6a);
+    pushBytes(b, emitI32Store(0));
+    pushBytes(b, emitGet(outCurL));
+    pushBytes(b, emitI32Const(4));
+    b.push(0x6a);
+    pushBytes(b, emitSet(outCurL));
+    pushBytes(b, emitGet(wL));
+    pushBytes(b, emitGet(wL));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6b, 0x71);
+    pushBytes(b, emitTee(wL));
+    b.push(0x0d, 0x00, 0x0b);
+    b.push(0x0b);
+
+    pushBytes(b, emitGet(jL));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(jL));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    pushBytes(b, emitGet(outCurL));
+    pushBytes(b, emitGet(outP));
+    b.push(0x6b);
+    pushBytes(b, emitI32Const(2));
+    b.push(0x76);
+    return { locals: locals, body: b };
+  }
+
+  // Shared contiguous-AoS f64x2 SIMD helpers ([0]=1.0, [8]=v0, [16]=v1, ...)
+  function emitPackContigPairs(b, fLen, vOneL, V0, VP0) {
+    var pairCount = (fLen + 1) >>> 1;
+    if (pairCount >= 1) {
+      pushBytes(b, emitGet(vOneL));
+      pushBytes(b, emitGet(V0));
+      pushBytes(b, simdOp(0x22));
+      b.push(1); // f64x2.replace_lane 1 -> (1.0, v0)
+      pushBytes(b, emitSet(VP0));
+    }
+    if (pairCount >= 2) {
+      pushBytes(b, emitGet(V0 + 1));
+      pushBytes(b, simdOp(0x14)); // f64x2.splat(v1)
+      pushBytes(b, emitGet(V0 + 2));
+      pushBytes(b, simdOp(0x22));
+      b.push(1); // (v1, v2)
+      pushBytes(b, emitSet(VP0 + 1));
+    }
+    if (pairCount >= 3) {
+      pushBytes(b, emitGet(V0 + 3));
+      pushBytes(b, simdOp(0x14)); // f64x2.splat(v3)
+      pushBytes(b, emitGet(V0 + 4));
+      pushBytes(b, simdOp(0x22));
+      b.push(1); // (v3, v4)
+      pushBytes(b, emitSet(VP0 + 2));
+    }
+  }
+
+  function emitApplyContigPairs(b, ptrL, fLen, V0, VP0, isSub, useSimd) {
+    var vecOp = isSub ? 0xf1 : 0xf0; // f64x2.sub : f64x2.add
+    var sclOp = isSub ? 0xa1 : 0xa0; // f64.sub : f64.add
+    var totalDoubles = fLen + 1;
+    var pairCount = totalDoubles >>> 1;
+    var hasTail = (totalDoubles & 1) === 1;
+    if (useSimd && pairCount > 0) {
+      for (var p = 0; p < pairCount; ++p) {
+        pushBytes(b, emitGet(ptrL));
+        pushBytes(b, emitGet(ptrL));
+        pushBytes(b, emitV128Load(3, p * 16));
+        pushBytes(b, emitGet(VP0 + p));
+        pushBytes(b, simdOp(vecOp));
+        pushBytes(b, emitV128Store(3, p * 16));
+      }
+      if (hasTail) {
+        pushBytes(b, emitGet(ptrL));
+        pushBytes(b, emitGet(ptrL));
+        pushBytes(b, emitF64Load(pairCount * 16));
+        pushBytes(b, emitGet(V0 + fLen - 1));
+        b.push(sclOp);
+        pushBytes(b, emitF64Store(pairCount * 16));
+      }
+    } else {
+      pushBytes(b, emitGet(ptrL));
+      pushBytes(b, emitGet(ptrL));
+      pushBytes(b, emitF64Load(0));
+      pushBytes(b, emitF64Const(1.0));
+      b.push(sclOp);
+      pushBytes(b, emitF64Store(0));
+      for (var fi = 0; fi < fLen; ++fi) {
+        pushBytes(b, emitGet(ptrL));
+        pushBytes(b, emitGet(ptrL));
+        pushBytes(b, emitF64Load((fi + 1) * 8));
+        pushBytes(b, emitGet(V0 + fi));
+        b.push(sclOp);
+        pushBytes(b, emitF64Store((fi + 1) * 8));
+      }
+    }
+  }
+
+  // Co-scan scatter-accumulate generator for fLen = 0..6, up to 5 groups + optional KPI
+  // mode: 'range' | 'idxAdd' | 'idxSub'
+  // cOffBytes === -2 denotes contiguous AoS layout: [0]=count(1.0), [8]=f0, [16]=f1, ...
+  function buildCoScanKernel(fLen, mode, useSimd) {
+    var isRange = mode === 'range';
+    var isSub = mode === 'idxSub';
+    var fOp = isSub ? 0xa1 : 0xa0;
+    var pairCount = (fLen + 1) >>> 1;
+    var simdPairs = useSimd && pairCount > 0;
+
+    // params (6 i32s):
+    //   0=groupCount, 1=kpiPtr, 2=strideBytes, 3=cOffBytes,
+    //   range:  4=startRow, 5=endRow
+    //   idx:    4=idxPtr,   5=rowCount
+    // i32 locals (30, indices 6..35):
+    //   6..10  : d0..d4
+    //   11..15 : s0..s4
+    //   16..21 : col0..col5
+    //   22..27 : o0..o5
+    //   28     : i (loop var for idx)
+    //   29     : row
+    //   30     : row4 (byte offset * 4)
+    //   31     : row8 (byte offset * 8)
+    //   32     : ptr
+    //   33     : hasC
+    //   34     : end4 (endRow << 2 for range)
+    //   35     : effCOff (0 when cOffBytes == -2, else cOffBytes)
+    // f64 locals (fLen * 2, starting at 36): V0=36, K0=36+fLen
+    // v128 locals (if simdPairs: 1 + pairCount, starting at 36+fLen*2): VONE_L, VP0..
+    var D0 = 6, S0 = 11, COL0 = 16, OFF0 = 22;
+    var I_L = 28, ROW_L = 29, ROW4_L = 30, ROW8_L = 31, PTR_L = 32, HASC_L = 33, END4_L = 34, EFFC_L = 35;
+    var V0 = 36, K0 = 36 + fLen;
+    var VONE_L = 36 + fLen * 2, VP0 = VONE_L + 1;
+    var b = [];
+    var locals = [[30, I32]];
+    if (fLen > 0) locals.push([fLen * 2, F64]);
+    if (simdPairs) locals.push([1 + pairCount, V128]);
+    var g, f;
+
+    // Load d0..d4, s0..s4, col0..col_{fLen-1}
+    for (g = 0; g < 5; ++g) {
+      pushBytes(b, emitI32Const(CTRL_D_PTR_BASE + g * 4));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(D0 + g));
+      pushBytes(b, emitI32Const(CTRL_S_PTR_BASE + g * 4));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(S0 + g));
+    }
+    for (f = 0; f < fLen; ++f) {
+      pushBytes(b, emitI32Const(CTRL_COL_PTR_BASE + f * 4));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(COL0 + f));
+    }
+
+    function emitDynamicGroupUpdate(gIdx, assumeHasC) {
+      pushBytes(b, emitGet(D0 + gIdx));
+      pushBytes(b, emitGet(S0 + gIdx));
+      pushBytes(b, emitGet(ROW4_L));
+      b.push(0x6a);
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitGet(2));
+      b.push(0x6c, 0x6a);
+      pushBytes(b, emitSet(PTR_L));
+
+      if (assumeHasC) {
+        pushBytes(b, emitGet(PTR_L));
+        pushBytes(b, emitGet(EFFC_L));
+        b.push(0x6a);
+        pushBytes(b, emitGet(PTR_L));
+        pushBytes(b, emitGet(EFFC_L));
+        b.push(0x6a);
+        pushBytes(b, emitF64Load(0));
+        pushBytes(b, emitF64Const(1.0));
+        b.push(fOp);
+        pushBytes(b, emitF64Store(0));
+      }
+      for (var fi = 0; fi < fLen; ++fi) {
+        pushBytes(b, emitGet(PTR_L));
+        pushBytes(b, emitGet(OFF0 + fi));
+        b.push(0x6a);
+        pushBytes(b, emitGet(PTR_L));
+        pushBytes(b, emitGet(OFF0 + fi));
+        b.push(0x6a);
+        pushBytes(b, emitF64Load(0));
+        pushBytes(b, emitGet(V0 + fi));
+        b.push(fOp);
+        pushBytes(b, emitF64Store(0));
+      }
+    }
+
+    function emitContigGroupUpdate(gIdx) {
+      pushBytes(b, emitGet(D0 + gIdx));
+      pushBytes(b, emitGet(S0 + gIdx));
+      pushBytes(b, emitGet(ROW4_L));
+      b.push(0x6a);
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitGet(2));
+      b.push(0x6c, 0x6a);
+      pushBytes(b, emitSet(PTR_L));
+      emitApplyContigPairs(b, PTR_L, fLen, V0, VP0, isSub, simdPairs);
+    }
+
+    function emitLoopBody(fixedCount, isContig, assumeHasC) {
+      if (isRange) {
+        pushBytes(b, emitGet(4));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74);
+        pushBytes(b, emitSet(ROW4_L));
+        pushBytes(b, emitGet(5));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74);
+        pushBytes(b, emitSet(END4_L));
+        if (fLen > 0) {
+          pushBytes(b, emitGet(4));
+          pushBytes(b, emitI32Const(3));
+          b.push(0x74);
+          pushBytes(b, emitSet(ROW8_L));
+        }
+      } else {
+        pushBytes(b, emitI32Const(0));
+        pushBytes(b, emitSet(I_L));
+      }
+
+      b.push(0x02, VOID, 0x03, VOID);
+      if (isRange) {
+        pushBytes(b, emitGet(ROW4_L));
+        pushBytes(b, emitGet(END4_L));
+        b.push(0x4f, 0x0d, 0x01);
+      } else {
+        pushBytes(b, emitGet(I_L));
+        pushBytes(b, emitGet(5));
+        b.push(0x4f, 0x0d, 0x01);
+
+        pushBytes(b, emitGet(4));
+        pushBytes(b, emitGet(I_L));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74, 0x6a);
+        pushBytes(b, emitI32Load(0));
+        pushBytes(b, emitTee(ROW_L));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74);
+        pushBytes(b, emitSet(ROW4_L));
+        if (fLen > 0) {
+          pushBytes(b, emitGet(ROW_L));
+          pushBytes(b, emitI32Const(3));
+          b.push(0x74);
+          pushBytes(b, emitSet(ROW8_L));
+        }
+      }
+
+      for (var fi = 0; fi < fLen; ++fi) {
+        pushBytes(b, emitGet(COL0 + fi));
+        pushBytes(b, emitGet(ROW8_L));
+        b.push(0x6a);
+        pushBytes(b, emitF64Load(0));
+        pushBytes(b, emitTee(V0 + fi));
+        pushBytes(b, emitGet(K0 + fi));
+        b.push(0xa0);
+        pushBytes(b, emitSet(K0 + fi));
+      }
+      if (isContig && simdPairs) {
+        emitPackContigPairs(b, fLen, VONE_L, V0, VP0);
+      }
+
+      if (fixedCount > 0) {
+        for (var gi = 0; gi < fixedCount; ++gi) {
+          if (isContig) emitContigGroupUpdate(gi);
+          else emitDynamicGroupUpdate(gi, assumeHasC);
+        }
+      } else {
+        emitDynamicGroupUpdate(0, assumeHasC);
+        for (var gj = 1; gj < 5; ++gj) {
+          pushBytes(b, emitGet(0));
+          pushBytes(b, emitI32Const(gj));
+          b.push(0x4b, 0x04, VOID);
+          emitDynamicGroupUpdate(gj, assumeHasC);
+          b.push(0x0b);
+        }
+      }
+
+      if (isRange) {
+        pushBytes(b, emitGet(ROW4_L));
+        pushBytes(b, emitI32Const(4));
+        b.push(0x6a);
+        pushBytes(b, emitSet(ROW4_L));
+        if (fLen > 0) {
+          pushBytes(b, emitGet(ROW8_L));
+          pushBytes(b, emitI32Const(8));
+          b.push(0x6a);
+          pushBytes(b, emitSet(ROW8_L));
+        }
+      } else {
+        pushBytes(b, emitGet(I_L));
+        pushBytes(b, emitI32Const(1));
+        b.push(0x6a);
+        pushBytes(b, emitSet(I_L));
+      }
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+    }
+
+    function emitContigGroupDispatch() {
+      // Specialized branchless-inside-loop dispatch for groupCount = 5, 4, 3, 2, 1
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitI32Const(5));
+      b.push(0x46, 0x04, VOID);
+      emitLoopBody(5, true, true);
+      b.push(0x05);
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitI32Const(4));
+      b.push(0x46, 0x04, VOID);
+      emitLoopBody(4, true, true);
+      b.push(0x05);
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitI32Const(3));
+      b.push(0x46, 0x04, VOID);
+      emitLoopBody(3, true, true);
+      b.push(0x05);
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitI32Const(2));
+      b.push(0x46, 0x04, VOID);
+      emitLoopBody(2, true, true);
+      b.push(0x05);
+      emitLoopBody(1, true, true);
+      b.push(0x0b, 0x0b, 0x0b, 0x0b);
+    }
+
+    // Branch on cOffBytes == -2 (contiguous [1.0, f0, f1, ...] SIMD fast path!)
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitI32Const(-2));
+    b.push(0x46, 0x04, VOID);
+    pushBytes(b, emitI32Const(1));
+    pushBytes(b, emitSet(HASC_L));
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(EFFC_L));
+    for (f = 0; f < fLen; ++f) {
+      pushBytes(b, emitI32Const((f + 1) * 8));
+      pushBytes(b, emitSet(OFF0 + f));
+    }
+    if (simdPairs) {
+      pushBytes(b, emitF64Const(1.0));
+      pushBytes(b, simdOp(0x14)); // f64x2.splat(1.0)
+      pushBytes(b, emitSet(VONE_L));
+    }
+    emitContigGroupDispatch();
+    b.push(0x05); // else: general dynamic-offset layout
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitSet(EFFC_L));
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitI32Const(0));
+    b.push(0x4e);
+    pushBytes(b, emitSet(HASC_L));
+    for (f = 0; f < fLen; ++f) {
+      pushBytes(b, emitI32Const(CTRL_OFF_BASE + f * 4));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(OFF0 + f));
+    }
+    pushBytes(b, emitGet(HASC_L));
+    b.push(0x04, VOID);
+    emitLoopBody(0, false, true);
+    b.push(0x05);
+    emitLoopBody(0, false, false);
+    b.push(0x0b);
+    b.push(0x0b);
+
+    // Flush KPI accumulators if kpiPtr != 0
+    pushBytes(b, emitGet(1));
+    b.push(0x04, VOID);
+    pushBytes(b, emitGet(HASC_L));
+    b.push(0x04, VOID);
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitGet(EFFC_L));
+    b.push(0x6a);
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitGet(EFFC_L));
+    b.push(0x6a);
+    pushBytes(b, emitF64Load(0));
+    if (isRange) {
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitGet(4));
+      b.push(0x6b);
+    } else {
+      pushBytes(b, emitGet(5));
+    }
+    b.push(0xb8);
+    b.push(fOp);
+    pushBytes(b, emitF64Store(0));
+    b.push(0x0b);
+
+    for (f = 0; f < fLen; ++f) {
+      pushBytes(b, emitGet(1));
+      pushBytes(b, emitGet(OFF0 + f));
+      b.push(0x6a);
+      pushBytes(b, emitGet(1));
+      pushBytes(b, emitGet(OFF0 + f));
+      b.push(0x6a);
+      pushBytes(b, emitF64Load(0));
+      pushBytes(b, emitGet(K0 + f));
+      b.push(fOp);
+      pushBytes(b, emitF64Store(0));
+    }
+    b.push(0x0b);
+
+    return { locals: locals, body: b };
+  }
+
+  // Dense split scatter-accumulate generator for fLen = 0..6 (with f64x2 SIMD contiguous fast path!)
+  function buildSdScanKernel(fLen, mode, useSimd) {
+    var isRange = mode === 'range';
+    var isSub = mode === 'idxSub';
+    var fOp = isSub ? 0xa1 : 0xa0;
+    var pairCount = (fLen + 1) >>> 1;
+    var simdPairs = useSimd && pairCount > 0;
+
+    // params (8 i32s):
+    //   0=dataPtr, 1=pSlotsPtr, 2=sCodesPtr, 3=sStride, 4=strideBytes, 5=cOffBytes,
+    //   range: 6=startRow, 7=endRow
+    //   idx:   6=idxPtr,   7=rowCount
+    // i32 locals (19, indices 8..26):
+    //   8..13  : col0..col5
+    //   14..19 : o0..o5
+    //   20     : i, 21: row, 22: row4, 23: row8, 24: ptr, 25: hasC, 26: end4
+    // f64 locals (fLen, starting at 27): V0=27
+    // v128 locals (if simdPairs: 1 + pairCount, starting at 27+fLen): VONE_L, VP0
+    var COL0 = 8, OFF0 = 14;
+    var I_L = 20, ROW_L = 21, ROW4_L = 22, ROW8_L = 23, PTR_L = 24, HASC_L = 25, END4_L = 26;
+    var V0 = 27, VONE_L = 27 + fLen, VP0 = VONE_L + 1;
+    var b = [];
+    var locals = [[19, I32]];
+    if (fLen > 0) locals.push([fLen, F64]);
+    if (simdPairs) locals.push([1 + pairCount, V128]);
+    var f;
+
+    for (f = 0; f < fLen; ++f) {
+      pushBytes(b, emitI32Const(CTRL_COL_PTR_BASE + f * 4));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(COL0 + f));
+    }
+
+    function emitSdLoop(isContig) {
+      if (isRange) {
+        pushBytes(b, emitGet(6));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74);
+        pushBytes(b, emitSet(ROW4_L));
+        pushBytes(b, emitGet(7));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74);
+        pushBytes(b, emitSet(END4_L));
+        if (fLen > 0) {
+          pushBytes(b, emitGet(6));
+          pushBytes(b, emitI32Const(3));
+          b.push(0x74);
+          pushBytes(b, emitSet(ROW8_L));
+        }
+      } else {
+        pushBytes(b, emitI32Const(0));
+        pushBytes(b, emitSet(I_L));
+      }
+
+      b.push(0x02, VOID, 0x03, VOID);
+      if (isRange) {
+        pushBytes(b, emitGet(ROW4_L));
+        pushBytes(b, emitGet(END4_L));
+        b.push(0x4f, 0x0d, 0x01);
+      } else {
+        pushBytes(b, emitGet(I_L));
+        pushBytes(b, emitGet(7));
+        b.push(0x4f, 0x0d, 0x01);
+        pushBytes(b, emitGet(6));
+        pushBytes(b, emitGet(I_L));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74, 0x6a);
+        pushBytes(b, emitI32Load(0));
+        pushBytes(b, emitTee(ROW_L));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74);
+        pushBytes(b, emitSet(ROW4_L));
+        if (fLen > 0) {
+          pushBytes(b, emitGet(ROW_L));
+          pushBytes(b, emitI32Const(3));
+          b.push(0x74);
+          pushBytes(b, emitSet(ROW8_L));
+        }
+      }
+
+      // ptr = dataPtr + (pSlots[row] * sStride + sCodes[row]) * strideBytes
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitGet(1));
+      pushBytes(b, emitGet(ROW4_L));
+      b.push(0x6a);
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitGet(3));
+      b.push(0x6c);
+      pushBytes(b, emitGet(2));
+      pushBytes(b, emitGet(ROW4_L));
+      b.push(0x6a);
+      pushBytes(b, emitI32Load(0));
+      b.push(0x6a);
+      pushBytes(b, emitGet(4));
+      b.push(0x6c, 0x6a);
+      pushBytes(b, emitSet(PTR_L));
+
+      if (isContig) {
+        for (f = 0; f < fLen; ++f) {
+          pushBytes(b, emitGet(COL0 + f));
+          pushBytes(b, emitGet(ROW8_L));
+          b.push(0x6a);
+          pushBytes(b, emitF64Load(0));
+          pushBytes(b, emitSet(V0 + f));
+        }
+        if (simdPairs) emitPackContigPairs(b, fLen, VONE_L, V0, VP0);
+        emitApplyContigPairs(b, PTR_L, fLen, V0, VP0, isSub, simdPairs);
+      } else {
+        pushBytes(b, emitGet(HASC_L));
+        b.push(0x04, VOID);
+        pushBytes(b, emitGet(PTR_L));
+        pushBytes(b, emitGet(5));
+        b.push(0x6a);
+        pushBytes(b, emitGet(PTR_L));
+        pushBytes(b, emitGet(5));
+        b.push(0x6a);
+        pushBytes(b, emitF64Load(0));
+        pushBytes(b, emitF64Const(1.0));
+        b.push(fOp);
+        pushBytes(b, emitF64Store(0));
+        b.push(0x0b);
+
+        for (f = 0; f < fLen; ++f) {
+          pushBytes(b, emitGet(PTR_L));
+          pushBytes(b, emitGet(OFF0 + f));
+          b.push(0x6a);
+          pushBytes(b, emitGet(PTR_L));
+          pushBytes(b, emitGet(OFF0 + f));
+          b.push(0x6a);
+          pushBytes(b, emitF64Load(0));
+          pushBytes(b, emitGet(COL0 + f));
+          pushBytes(b, emitGet(ROW8_L));
+          b.push(0x6a);
+          pushBytes(b, emitF64Load(0));
+          b.push(fOp);
+          pushBytes(b, emitF64Store(0));
+        }
+      }
+
+      if (isRange) {
+        pushBytes(b, emitGet(ROW4_L));
+        pushBytes(b, emitI32Const(4));
+        b.push(0x6a);
+        pushBytes(b, emitSet(ROW4_L));
+        if (fLen > 0) {
+          pushBytes(b, emitGet(ROW8_L));
+          pushBytes(b, emitI32Const(8));
+          b.push(0x6a);
+          pushBytes(b, emitSet(ROW8_L));
+        }
+      } else {
+        pushBytes(b, emitGet(I_L));
+        pushBytes(b, emitI32Const(1));
+        b.push(0x6a);
+        pushBytes(b, emitSet(I_L));
+      }
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+    }
+
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(-2));
+    b.push(0x46, 0x04, VOID);
+    if (simdPairs) {
+      pushBytes(b, emitF64Const(1.0));
+      pushBytes(b, simdOp(0x14));
+      pushBytes(b, emitSet(VONE_L));
+    }
+    emitSdLoop(true);
+    b.push(0x05);
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitI32Const(0));
+    b.push(0x4e);
+    pushBytes(b, emitSet(HASC_L));
+    for (f = 0; f < fLen; ++f) {
+      pushBytes(b, emitI32Const(CTRL_OFF_BASE + f * 4));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(OFF0 + f));
+    }
+    emitSdLoop(false);
+    b.push(0x0b);
+
+    return { locals: locals, body: b };
+  }
+
+  // ============================================================================
+  // Falcon Prefix-Sum Brush WASM-SIMD Kernels
+  // ============================================================================
+
+  function buildFalconBinDiscreteU32() {
+    // params (6 i32s): 0=codesPtr, 1=rowIdxPtr (0=seq), 2=baseCount, 3=codeToBinPtr, 4=rowBinsPtr, 5=prefixCountsPtr
+    // locals (4 i32s): 6=j, 7=row, 8=b, 9=p
+    var b = [];
+    var locals = [[4, I32]];
+
+    function emitBody(isSeq) {
+      pushBytes(b, emitI32Const(0));
+      pushBytes(b, emitSet(6));
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(6));
+      pushBytes(b, emitGet(2));
+      b.push(0x4f, 0x0d, 0x01);
+
+      if (!isSeq) {
+        pushBytes(b, emitGet(1));
+        pushBytes(b, emitGet(6));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74, 0x6a);
+        pushBytes(b, emitI32Load(0));
+        pushBytes(b, emitSet(7));
+      }
+
+      // b = codeToBin[codes[row]]
+      pushBytes(b, emitGet(3));
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitGet(isSeq ? 6 : 7));
+      pushBytes(b, emitI32Const(2));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitI32Const(2));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(8));
+
+      // rowBins[j] = b (u16)
+      pushBytes(b, emitGet(4));
+      pushBytes(b, emitGet(6));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitGet(8));
+      pushBytes(b, emitI32Store16(0));
+
+      // prefixCounts[b + 1] += 1
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitGet(8));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitI32Const(2));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitTee(9));
+      pushBytes(b, emitGet(9));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitI32Store(0));
+
+      pushBytes(b, emitGet(6));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitSet(6));
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+    }
+
+    pushBytes(b, emitGet(1));
+    b.push(0x45, 0x04, VOID); // if (rowIdxPtr == 0)
+    emitBody(true);
+    b.push(0x05);
+    emitBody(false);
+    b.push(0x0b);
+    return { locals: locals, body: b };
+  }
+
+  function buildFalconBinArithF64() {
+    // params (11):
+    //   0=valsPtr:i32, 1=rowIdxPtr:i32 (0=seq), 2=baseCount:i32,
+    //   3=origin:f64, 4=limit:f64, 5=scale:f64, 6=maxMid:i32,
+    //   7=rowBinsPtr:i32, 8=binCountsPtr:i32, 9=binMinPtr:i32, 10=binMaxPtr:i32
+    // i32 locals (5, 11..15): 11=j, 12=row, 13=bin, 14=p, 15=hiBin
+    // f64 locals (1, 16): 16=v
+    var b = [];
+    var locals = [[5, I32], [1, F64]];
+
+    pushBytes(b, emitGet(6));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(15)); // hiBin = maxMid + 1
+
+    function emitBody(isSeq) {
+      pushBytes(b, emitI32Const(0));
+      pushBytes(b, emitSet(11));
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(11));
+      pushBytes(b, emitGet(2));
+      b.push(0x4f, 0x0d, 0x01);
+
+      if (!isSeq) {
+        pushBytes(b, emitGet(1));
+        pushBytes(b, emitGet(11));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74, 0x6a);
+        pushBytes(b, emitI32Load(0));
+        pushBytes(b, emitSet(12));
+      }
+
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitGet(isSeq ? 11 : 12));
+      pushBytes(b, emitI32Const(3));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitF64Load(0));
+      pushBytes(b, emitSet(16)); // v
+
+      // if (v < origin) bin = 0
+      pushBytes(b, emitGet(16));
+      pushBytes(b, emitGet(3));
+      b.push(0x63, 0x04, VOID);
+      pushBytes(b, emitI32Const(0));
+      pushBytes(b, emitSet(13));
+      b.push(0x05);
+      // else if (v >= limit) bin = hiBin
+      pushBytes(b, emitGet(16));
+      pushBytes(b, emitGet(4));
+      b.push(0x66, 0x04, VOID);
+      pushBytes(b, emitGet(15));
+      pushBytes(b, emitSet(13));
+      b.push(0x05);
+      // else bin = clamp(1 + trunc((v - origin) * scale), 1, maxMid)
+      pushBytes(b, emitGet(16));
+      pushBytes(b, emitGet(3));
+      b.push(0xa1); // f64.sub
+      pushBytes(b, emitGet(5));
+      b.push(0xa2, 0xaa); // f64.mul, i32.trunc_f64_s
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitTee(13));
+      pushBytes(b, emitGet(6));
+      b.push(0x4a, 0x04, VOID); // if (bin > maxMid) bin = maxMid
+      pushBytes(b, emitGet(6));
+      pushBytes(b, emitSet(13));
+      b.push(0x05);
+      pushBytes(b, emitGet(13));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x48, 0x04, VOID); // else if (bin < 1) bin = 1
+      pushBytes(b, emitI32Const(1));
+      pushBytes(b, emitSet(13));
+      b.push(0x0b, 0x0b, 0x0b, 0x0b);
+
+      // rowBins[j] = bin
+      pushBytes(b, emitGet(7));
+      pushBytes(b, emitGet(11));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitGet(13));
+      pushBytes(b, emitI32Store16(0));
+
+      // binCounts[bin] += 1
+      pushBytes(b, emitGet(8));
+      pushBytes(b, emitGet(13));
+      pushBytes(b, emitI32Const(2));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitTee(14));
+      pushBytes(b, emitGet(14));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitI32Store(0));
+
+      // if (v < binMin[bin]) binMin[bin] = v
+      pushBytes(b, emitGet(9));
+      pushBytes(b, emitGet(13));
+      pushBytes(b, emitI32Const(3));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitTee(14));
+      pushBytes(b, emitF64Load(0));
+      pushBytes(b, emitGet(16));
+      b.push(0x64, 0x04, VOID); // oldMin > v
+      pushBytes(b, emitGet(14));
+      pushBytes(b, emitGet(16));
+      pushBytes(b, emitF64Store(0));
+      b.push(0x0b);
+
+      // if (v > binMax[bin]) binMax[bin] = v
+      pushBytes(b, emitGet(10));
+      pushBytes(b, emitGet(13));
+      pushBytes(b, emitI32Const(3));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitTee(14));
+      pushBytes(b, emitF64Load(0));
+      pushBytes(b, emitGet(16));
+      b.push(0x63, 0x04, VOID); // oldMax < v
+      pushBytes(b, emitGet(14));
+      pushBytes(b, emitGet(16));
+      pushBytes(b, emitF64Store(0));
+      b.push(0x0b);
+
+      pushBytes(b, emitGet(11));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitSet(11));
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+    }
+
+    pushBytes(b, emitGet(1));
+    b.push(0x45, 0x04, VOID);
+    emitBody(true);
+    b.push(0x05);
+    emitBody(false);
+    b.push(0x0b);
+    return { locals: locals, body: b };
+  }
+
+  function buildFalconCsrScatter() {
+    // params (5 i32s): 0=rowBinsPtr, 1=rowIdxPtr (0=seq), 2=baseCount, 3=writePosPtr, 4=binRowsPtr
+    // locals (4 i32s): 5=j, 6=row, 7=posPtr, 8=pos
+    var b = [];
+    var locals = [[4, I32]];
+
+    function emitBody(isSeq) {
+      pushBytes(b, emitI32Const(0));
+      pushBytes(b, emitSet(5));
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitGet(2));
+      b.push(0x4f, 0x0d, 0x01);
+
+      if (!isSeq) {
+        pushBytes(b, emitGet(1));
+        pushBytes(b, emitGet(5));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74, 0x6a);
+        pushBytes(b, emitI32Load(0));
+        pushBytes(b, emitSet(6));
+      }
+
+      pushBytes(b, emitGet(3));
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitI32Load16U(0));
+      pushBytes(b, emitI32Const(2));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitTee(7));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(8));
+
+      pushBytes(b, emitGet(7));
+      pushBytes(b, emitGet(8));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitI32Store(0));
+
+      pushBytes(b, emitGet(4));
+      pushBytes(b, emitGet(8));
+      pushBytes(b, emitI32Const(2));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitGet(isSeq ? 5 : 6));
+      pushBytes(b, emitI32Store(0));
+
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitSet(5));
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+    }
+
+    pushBytes(b, emitGet(1));
+    b.push(0x45, 0x04, VOID);
+    emitBody(true);
+    b.push(0x05);
+    emitBody(false);
+    b.push(0x0b);
+    return { locals: locals, body: b };
+  }
+
+  function buildFalconFilterBinF64() {
+    // params (7): 0=valsPtr:i32, 1=binRowsPtr:i32, 2=start:i32, 3=end:i32, 4=lo:f64, 5=hi:f64, 6=outPtr:i32 -> i32 written
+    // i32 locals (3): 7=j, 8=row, 9=outCur; f64 locals (1): 10=v
+    var b = [];
+    var locals = [[3, I32], [1, F64]];
+
+    pushBytes(b, emitGet(6));
+    pushBytes(b, emitSet(9));
+    pushBytes(b, emitGet(2));
+    pushBytes(b, emitSet(7));
+
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitGet(3));
+    b.push(0x4f, 0x0d, 0x01);
+
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitI32Const(2));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitI32Load(0));
+    pushBytes(b, emitTee(8));
+    pushBytes(b, emitI32Const(3));
+    b.push(0x74);
+    pushBytes(b, emitGet(0));
+    b.push(0x6a);
+    pushBytes(b, emitF64Load(0));
+    pushBytes(b, emitTee(10));
+    pushBytes(b, emitGet(4));
+    b.push(0x66); // v >= lo
+    pushBytes(b, emitGet(10));
+    pushBytes(b, emitGet(5));
+    b.push(0x63, 0x71, 0x04, VOID); // (v >= lo) & (v < hi)
+    pushBytes(b, emitGet(9));
+    pushBytes(b, emitGet(8));
+    pushBytes(b, emitI32Store(0));
+    pushBytes(b, emitGet(9));
+    pushBytes(b, emitI32Const(4));
+    b.push(0x6a);
+    pushBytes(b, emitSet(9));
+    b.push(0x0b);
+
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(7));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    pushBytes(b, emitGet(9));
+    pushBytes(b, emitGet(6));
+    b.push(0x6b);
+    pushBytes(b, emitI32Const(2));
+    b.push(0x76);
+    return { locals: locals, body: b };
+  }
+
+  function buildFalconPrefixSumF64(useSimd) {
+    // params (3 i32s): 0=cubePtr, 1=binCount, 2=planeDoubles
+    // locals (6 i32s): 3=b, 4=planeBytes, 5=dst, 6=src, 7=k, 8=vecLim
+    var b = [];
+    var locals = [[6, I32]];
+
+    pushBytes(b, emitGet(2));
+    pushBytes(b, emitI32Const(3));
+    b.push(0x74);
+    pushBytes(b, emitSet(4)); // planeBytes = planeDoubles << 3
+
+    if (useSimd) {
+      pushBytes(b, emitGet(2));
+      pushBytes(b, emitI32Const(-2));
+      b.push(0x71);
+      pushBytes(b, emitI32Const(3));
+      b.push(0x74);
+      pushBytes(b, emitSet(8)); // vecLim = (planeDoubles & ~1) << 3
+    }
+
+    pushBytes(b, emitI32Const(1));
+    pushBytes(b, emitSet(3));
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitSet(6)); // src = cubePtr + 0
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(4));
+    b.push(0x6a);
+    pushBytes(b, emitSet(5)); // dst = cubePtr + planeBytes
+
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitGet(1));
+    b.push(0x4d, 0x45, 0x0d, 0x01); // !(b <= binCount) -> break
+
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(7));
+    if (useSimd) {
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(7));
+      pushBytes(b, emitGet(8));
+      b.push(0x4f, 0x0d, 0x01);
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitGet(7));
+      b.push(0x6a);
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitGet(7));
+      b.push(0x6a);
+      pushBytes(b, emitV128Load(3, 0));
+      pushBytes(b, emitGet(6));
+      pushBytes(b, emitGet(7));
+      b.push(0x6a);
+      pushBytes(b, emitV128Load(3, 0));
+      pushBytes(b, simdOp(0xf0)); // f64x2.add
+      pushBytes(b, emitV128Store(3, 0));
+      pushBytes(b, emitGet(7));
+      pushBytes(b, emitI32Const(16));
+      b.push(0x6a);
+      pushBytes(b, emitSet(7));
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+    }
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitGet(4));
+    b.push(0x4f, 0x0d, 0x01);
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitGet(7));
+    b.push(0x6a);
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitGet(7));
+    b.push(0x6a);
+    pushBytes(b, emitF64Load(0));
+    pushBytes(b, emitGet(6));
+    pushBytes(b, emitGet(7));
+    b.push(0x6a);
+    pushBytes(b, emitF64Load(0));
+    b.push(0xa0);
+    pushBytes(b, emitF64Store(0));
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitI32Const(8));
+    b.push(0x6a);
+    pushBytes(b, emitSet(7));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitSet(6));
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitGet(4));
+    b.push(0x6a);
+    pushBytes(b, emitSet(5));
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(3));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    return { locals: locals, body: b };
+  }
+
+  function buildFalconSliceSubF64(useSimd) {
+    // params (5 i32s): 0=cubePtr, 1=loByteOff, 2=hiByteOff, 3=dstPtr, 4=totalDoubles
+    // locals (5 i32s): 5=hiPtr, 6=loPtr, 7=k, 8=totalBytes, 9=vecLim
+    var b = [];
+    var locals = [[5, I32]];
+
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(2));
+    b.push(0x6a);
+    pushBytes(b, emitSet(5));
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(6));
+    pushBytes(b, emitGet(4));
+    pushBytes(b, emitI32Const(3));
+    b.push(0x74);
+    pushBytes(b, emitSet(8));
+    pushBytes(b, emitI32Const(0));
+    pushBytes(b, emitSet(7));
+
+    if (useSimd) {
+      pushBytes(b, emitGet(4));
+      pushBytes(b, emitI32Const(-2));
+      b.push(0x71);
+      pushBytes(b, emitI32Const(3));
+      b.push(0x74);
+      pushBytes(b, emitSet(9));
+
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(7));
+      pushBytes(b, emitGet(9));
+      b.push(0x4f, 0x0d, 0x01);
+      pushBytes(b, emitGet(3));
+      pushBytes(b, emitGet(7));
+      b.push(0x6a);
+      pushBytes(b, emitGet(5));
+      pushBytes(b, emitGet(7));
+      b.push(0x6a);
+      pushBytes(b, emitV128Load(3, 0));
+      pushBytes(b, emitGet(6));
+      pushBytes(b, emitGet(7));
+      b.push(0x6a);
+      pushBytes(b, emitV128Load(3, 0));
+      pushBytes(b, simdOp(0xf1)); // f64x2.sub
+      pushBytes(b, emitV128Store(3, 0));
+      pushBytes(b, emitGet(7));
+      pushBytes(b, emitI32Const(16));
+      b.push(0x6a);
+      pushBytes(b, emitSet(7));
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+    }
+
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitGet(8));
+    b.push(0x4f, 0x0d, 0x01);
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitGet(7));
+    b.push(0x6a);
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitGet(7));
+    b.push(0x6a);
+    pushBytes(b, emitF64Load(0));
+    pushBytes(b, emitGet(6));
+    pushBytes(b, emitGet(7));
+    b.push(0x6a);
+    pushBytes(b, emitF64Load(0));
+    b.push(0xa1);
+    pushBytes(b, emitF64Store(0));
+    pushBytes(b, emitGet(7));
+    pushBytes(b, emitI32Const(8));
+    b.push(0x6a);
+    pushBytes(b, emitSet(7));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    return { locals: locals, body: b };
+  }
+
+  // Fused multi-cube Falcon build kernel for fLen = 0..6 (f64x2 SIMD + groupCount 1..5!)
+  function buildFalconCubeKernel(fLen, useSimd) {
+    var pairCount = (fLen + 1) >>> 1;
+    var simdPairs = useSimd && pairCount > 0;
+
+    // params (7 i32s):
+    //   0=groupCount, 1=kpiCubePtr, 2=strideBytes, 3=cOffBytes, 4=rowBinsPtr, 5=rowIdxPtr (0=seq), 6=baseCount
+    // i32 locals (34, indices 7..40):
+    //   7..11  : d0..d4 (cube ptrs)
+    //   12..16 : s0..s4 (slot arr ptrs)
+    //   17..21 : pl0..pl4 (plane byte strides = slotCount * strideBytes)
+    //   22..27 : col0..col5
+    //   28..33 : off0..off5
+    //   34     : j, 35: row, 36: row4, 37: row8, 38: ptr, 39: bin1, 40: hasC
+    // f64 locals (fLen, starting at 41): V0=41
+    // v128 locals (if simdPairs: 1 + pairCount, starting at 41+fLen): VONE_L, VP0
+    var D0 = 7, S0 = 12, PL0 = 17, COL0 = 22, OFF0 = 28;
+    var J_L = 34, ROW_L = 35, ROW4_L = 36, ROW8_L = 37, PTR_L = 38, BIN1_L = 39, HASC_L = 40;
+    var V0 = 41, VONE_L = 41 + fLen, VP0 = VONE_L + 1;
+    var b = [];
+    var locals = [[34, I32]];
+    if (fLen > 0) locals.push([fLen, F64]);
+    if (simdPairs) locals.push([1 + pairCount, V128]);
+    var g, f;
+
+    for (g = 0; g < 5; ++g) {
+      pushBytes(b, emitI32Const(CTRL_D_PTR_BASE + g * 4));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(D0 + g));
+      pushBytes(b, emitI32Const(CTRL_S_PTR_BASE + g * 4));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(S0 + g));
+      pushBytes(b, emitI32Const(CTRL_PLANE_BASE + g * 4));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(PL0 + g));
+    }
+    for (f = 0; f < fLen; ++f) {
+      pushBytes(b, emitI32Const(CTRL_COL_PTR_BASE + f * 4));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(COL0 + f));
+    }
+
+    function emitCubeSlotUpdate(gIdx, isContig) {
+      // ptr = d_g + bin1 * pl_g + s_g[row] * strideBytes
+      pushBytes(b, emitGet(D0 + gIdx));
+      pushBytes(b, emitGet(BIN1_L));
+      pushBytes(b, emitGet(PL0 + gIdx));
+      b.push(0x6c, 0x6a);
+      pushBytes(b, emitGet(S0 + gIdx));
+      pushBytes(b, emitGet(ROW4_L));
+      b.push(0x6a);
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitGet(2));
+      b.push(0x6c, 0x6a);
+      pushBytes(b, emitSet(PTR_L));
+
+      if (isContig) {
+        emitApplyContigPairs(b, PTR_L, fLen, V0, VP0, false, simdPairs);
+      } else {
+        pushBytes(b, emitGet(HASC_L));
+        b.push(0x04, VOID);
+        pushBytes(b, emitGet(PTR_L));
+        pushBytes(b, emitGet(3));
+        b.push(0x6a);
+        pushBytes(b, emitGet(PTR_L));
+        pushBytes(b, emitGet(3));
+        b.push(0x6a);
+        pushBytes(b, emitF64Load(0));
+        pushBytes(b, emitF64Const(1.0));
+        b.push(0xa0);
+        pushBytes(b, emitF64Store(0));
+        b.push(0x0b);
+        for (var fi = 0; fi < fLen; ++fi) {
+          pushBytes(b, emitGet(PTR_L));
+          pushBytes(b, emitGet(OFF0 + fi));
+          b.push(0x6a);
+          pushBytes(b, emitGet(PTR_L));
+          pushBytes(b, emitGet(OFF0 + fi));
+          b.push(0x6a);
+          pushBytes(b, emitF64Load(0));
+          pushBytes(b, emitGet(V0 + fi));
+          b.push(0xa0);
+          pushBytes(b, emitF64Store(0));
+        }
+      }
+    }
+
+    function emitKpiUpdate(isContig) {
+      pushBytes(b, emitGet(1));
+      b.push(0x04, VOID);
+      pushBytes(b, emitGet(1));
+      pushBytes(b, emitGet(BIN1_L));
+      pushBytes(b, emitGet(2));
+      b.push(0x6c, 0x6a);
+      pushBytes(b, emitSet(PTR_L));
+      if (isContig) {
+        emitApplyContigPairs(b, PTR_L, fLen, V0, VP0, false, simdPairs);
+      } else {
+        pushBytes(b, emitGet(HASC_L));
+        b.push(0x04, VOID);
+        pushBytes(b, emitGet(PTR_L));
+        pushBytes(b, emitGet(3));
+        b.push(0x6a);
+        pushBytes(b, emitGet(PTR_L));
+        pushBytes(b, emitGet(3));
+        b.push(0x6a);
+        pushBytes(b, emitF64Load(0));
+        pushBytes(b, emitF64Const(1.0));
+        b.push(0xa0);
+        pushBytes(b, emitF64Store(0));
+        b.push(0x0b);
+        for (var fi = 0; fi < fLen; ++fi) {
+          pushBytes(b, emitGet(PTR_L));
+          pushBytes(b, emitGet(OFF0 + fi));
+          b.push(0x6a);
+          pushBytes(b, emitGet(PTR_L));
+          pushBytes(b, emitGet(OFF0 + fi));
+          b.push(0x6a);
+          pushBytes(b, emitF64Load(0));
+          pushBytes(b, emitGet(V0 + fi));
+          b.push(0xa0);
+          pushBytes(b, emitF64Store(0));
+        }
+      }
+      b.push(0x0b);
+    }
+
+    function emitFalconLoop(fixedCount, isSeq, isContig) {
+      pushBytes(b, emitI32Const(0));
+      pushBytes(b, emitSet(J_L));
+      if (isSeq) {
+        pushBytes(b, emitI32Const(0));
+        pushBytes(b, emitSet(ROW4_L));
+        if (fLen > 0) {
+          pushBytes(b, emitI32Const(0));
+          pushBytes(b, emitSet(ROW8_L));
+        }
+      }
+
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(J_L));
+      pushBytes(b, emitGet(6));
+      b.push(0x4f, 0x0d, 0x01);
+
+      if (!isSeq) {
+        pushBytes(b, emitGet(5));
+        pushBytes(b, emitGet(J_L));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74, 0x6a);
+        pushBytes(b, emitI32Load(0));
+        pushBytes(b, emitTee(ROW_L));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74);
+        pushBytes(b, emitSet(ROW4_L));
+        if (fLen > 0) {
+          pushBytes(b, emitGet(ROW_L));
+          pushBytes(b, emitI32Const(3));
+          b.push(0x74);
+          pushBytes(b, emitSet(ROW8_L));
+        }
+      }
+
+      // bin1 = rowBins[j] + 1
+      pushBytes(b, emitGet(4));
+      pushBytes(b, emitGet(J_L));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitI32Load16U(0));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitSet(BIN1_L));
+
+      for (var fi = 0; fi < fLen; ++fi) {
+        pushBytes(b, emitGet(COL0 + fi));
+        pushBytes(b, emitGet(ROW8_L));
+        b.push(0x6a);
+        pushBytes(b, emitF64Load(0));
+        pushBytes(b, emitSet(V0 + fi));
+      }
+      if (isContig && simdPairs) {
+        emitPackContigPairs(b, fLen, VONE_L, V0, VP0);
+      }
+
+      emitKpiUpdate(isContig);
+      if (fixedCount > 0) {
+        for (var gi = 0; gi < fixedCount; ++gi) {
+          emitCubeSlotUpdate(gi, isContig);
+        }
+      } else {
+        for (var gj = 0; gj < 5; ++gj) {
+          pushBytes(b, emitGet(0));
+          pushBytes(b, emitI32Const(gj));
+          b.push(0x4b, 0x04, VOID);
+          emitCubeSlotUpdate(gj, isContig);
+          b.push(0x0b);
+        }
+      }
+
+      pushBytes(b, emitGet(J_L));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitSet(J_L));
+      if (isSeq) {
+        pushBytes(b, emitGet(ROW4_L));
+        pushBytes(b, emitI32Const(4));
+        b.push(0x6a);
+        pushBytes(b, emitSet(ROW4_L));
+        if (fLen > 0) {
+          pushBytes(b, emitGet(ROW8_L));
+          pushBytes(b, emitI32Const(8));
+          b.push(0x6a);
+          pushBytes(b, emitSet(ROW8_L));
+        }
+      }
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+    }
+
+    function emitContigDispatch(isSeq) {
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitI32Const(5));
+      b.push(0x46, 0x04, VOID);
+      emitFalconLoop(5, isSeq, true);
+      b.push(0x05);
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitI32Const(4));
+      b.push(0x46, 0x04, VOID);
+      emitFalconLoop(4, isSeq, true);
+      b.push(0x05);
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitI32Const(3));
+      b.push(0x46, 0x04, VOID);
+      emitFalconLoop(3, isSeq, true);
+      b.push(0x05);
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitI32Const(2));
+      b.push(0x46, 0x04, VOID);
+      emitFalconLoop(2, isSeq, true);
+      b.push(0x05);
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x46, 0x04, VOID);
+      emitFalconLoop(1, isSeq, true);
+      b.push(0x05);
+      emitFalconLoop(0, isSeq, true);
+      b.push(0x0b, 0x0b, 0x0b, 0x0b, 0x0b);
+    }
+
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitI32Const(-2));
+    b.push(0x46, 0x04, VOID);
+    if (simdPairs) {
+      pushBytes(b, emitF64Const(1.0));
+      pushBytes(b, simdOp(0x14));
+      pushBytes(b, emitSet(VONE_L));
+    }
+    pushBytes(b, emitGet(5));
+    b.push(0x45, 0x04, VOID); // rowIdxPtr == 0 (sequential fast path)
+    emitContigDispatch(true);
+    b.push(0x05);
+    emitFalconLoop(0, false, true);
+    b.push(0x0b);
+    b.push(0x05); // general dynamic offsets
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitI32Const(0));
+    b.push(0x4e);
+    pushBytes(b, emitSet(HASC_L));
+    for (f = 0; f < fLen; ++f) {
+      pushBytes(b, emitI32Const(CTRL_OFF_BASE + f * 4));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(OFF0 + f));
+    }
+    pushBytes(b, emitGet(5));
+    b.push(0x45, 0x04, VOID);
+    emitFalconLoop(0, true, false);
+    b.push(0x05);
+    emitFalconLoop(0, false, false);
+    b.push(0x0b);
+    b.push(0x0b);
+
+    return { locals: locals, body: b };
+  }
+
+  // Dense split Falcon cube build kernel for fLen = 0..6 (f64x2 SIMD!)
+  function buildFalconSdKernel(fLen, useSimd) {
+    var pairCount = (fLen + 1) >>> 1;
+    var simdPairs = useSimd && pairCount > 0;
+
+    // params (10 i32s):
+    //   0=cubePtr, 1=pSlotsPtr, 2=sCodesPtr, 3=sStride, 4=planeBytes, 5=strideBytes,
+    //   6=cOffBytes, 7=rowBinsPtr, 8=rowIdxPtr (0=seq), 9=baseCount
+    // i32 locals (19, 10..28):
+    //   10..15 : col0..col5
+    //   16..21 : off0..off5
+    //   22: j, 23: row, 24: row4, 25: row8, 26: ptr, 27: bin1, 28: hasC
+    // f64 locals (fLen, starting at 29): V0=29
+    // v128 locals (if simdPairs: 1+pairCount, starting at 29+fLen): VONE_L, VP0
+    var COL0 = 10, OFF0 = 16;
+    var J_L = 22, ROW_L = 23, ROW4_L = 24, ROW8_L = 25, PTR_L = 26, BIN1_L = 27, HASC_L = 28;
+    var V0 = 29, VONE_L = 29 + fLen, VP0 = VONE_L + 1;
+    var b = [];
+    var locals = [[19, I32]];
+    if (fLen > 0) locals.push([fLen, F64]);
+    if (simdPairs) locals.push([1 + pairCount, V128]);
+    var f;
+
+    for (f = 0; f < fLen; ++f) {
+      pushBytes(b, emitI32Const(CTRL_COL_PTR_BASE + f * 4));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(COL0 + f));
+    }
+
+    function emitBody(isSeq, isContig) {
+      pushBytes(b, emitI32Const(0));
+      pushBytes(b, emitSet(J_L));
+      if (isSeq) {
+        pushBytes(b, emitI32Const(0));
+        pushBytes(b, emitSet(ROW4_L));
+        if (fLen > 0) {
+          pushBytes(b, emitI32Const(0));
+          pushBytes(b, emitSet(ROW8_L));
+        }
+      }
+
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(J_L));
+      pushBytes(b, emitGet(9));
+      b.push(0x4f, 0x0d, 0x01);
+
+      if (!isSeq) {
+        pushBytes(b, emitGet(8));
+        pushBytes(b, emitGet(J_L));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74, 0x6a);
+        pushBytes(b, emitI32Load(0));
+        pushBytes(b, emitTee(ROW_L));
+        pushBytes(b, emitI32Const(2));
+        b.push(0x74);
+        pushBytes(b, emitSet(ROW4_L));
+        if (fLen > 0) {
+          pushBytes(b, emitGet(ROW_L));
+          pushBytes(b, emitI32Const(3));
+          b.push(0x74);
+          pushBytes(b, emitSet(ROW8_L));
+        }
+      }
+
+      pushBytes(b, emitGet(7));
+      pushBytes(b, emitGet(J_L));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitI32Load16U(0));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitSet(BIN1_L));
+
+      // ptr = cubePtr + bin1 * planeBytes + (pSlots[row] * sStride + sCodes[row]) * strideBytes
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitGet(BIN1_L));
+      pushBytes(b, emitGet(4));
+      b.push(0x6c, 0x6a);
+      pushBytes(b, emitGet(1));
+      pushBytes(b, emitGet(ROW4_L));
+      b.push(0x6a);
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitGet(3));
+      b.push(0x6c);
+      pushBytes(b, emitGet(2));
+      pushBytes(b, emitGet(ROW4_L));
+      b.push(0x6a);
+      pushBytes(b, emitI32Load(0));
+      b.push(0x6a);
+      pushBytes(b, emitGet(5));
+      b.push(0x6c, 0x6a);
+      pushBytes(b, emitSet(PTR_L));
+
+      if (isContig) {
+        for (f = 0; f < fLen; ++f) {
+          pushBytes(b, emitGet(COL0 + f));
+          pushBytes(b, emitGet(ROW8_L));
+          b.push(0x6a);
+          pushBytes(b, emitF64Load(0));
+          pushBytes(b, emitSet(V0 + f));
+        }
+        if (simdPairs) emitPackContigPairs(b, fLen, VONE_L, V0, VP0);
+        emitApplyContigPairs(b, PTR_L, fLen, V0, VP0, false, simdPairs);
+      } else {
+        pushBytes(b, emitGet(HASC_L));
+        b.push(0x04, VOID);
+        pushBytes(b, emitGet(PTR_L));
+        pushBytes(b, emitGet(6));
+        b.push(0x6a);
+        pushBytes(b, emitGet(PTR_L));
+        pushBytes(b, emitGet(6));
+        b.push(0x6a);
+        pushBytes(b, emitF64Load(0));
+        pushBytes(b, emitF64Const(1.0));
+        b.push(0xa0);
+        pushBytes(b, emitF64Store(0));
+        b.push(0x0b);
+        for (f = 0; f < fLen; ++f) {
+          pushBytes(b, emitGet(PTR_L));
+          pushBytes(b, emitGet(OFF0 + f));
+          b.push(0x6a);
+          pushBytes(b, emitGet(PTR_L));
+          pushBytes(b, emitGet(OFF0 + f));
+          b.push(0x6a);
+          pushBytes(b, emitF64Load(0));
+          pushBytes(b, emitGet(COL0 + f));
+          pushBytes(b, emitGet(ROW8_L));
+          b.push(0x6a);
+          pushBytes(b, emitF64Load(0));
+          b.push(0xa0);
+          pushBytes(b, emitF64Store(0));
+        }
+      }
+
+      pushBytes(b, emitGet(J_L));
+      pushBytes(b, emitI32Const(1));
+      b.push(0x6a);
+      pushBytes(b, emitSet(J_L));
+      if (isSeq) {
+        pushBytes(b, emitGet(ROW4_L));
+        pushBytes(b, emitI32Const(4));
+        b.push(0x6a);
+        pushBytes(b, emitSet(ROW4_L));
+        if (fLen > 0) {
+          pushBytes(b, emitGet(ROW8_L));
+          pushBytes(b, emitI32Const(8));
+          b.push(0x6a);
+          pushBytes(b, emitSet(ROW8_L));
+        }
+      }
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+    }
+
+    pushBytes(b, emitGet(6));
+    pushBytes(b, emitI32Const(-2));
+    b.push(0x46, 0x04, VOID);
+    if (simdPairs) {
+      pushBytes(b, emitF64Const(1.0));
+      pushBytes(b, simdOp(0x14));
+      pushBytes(b, emitSet(VONE_L));
+    }
+    pushBytes(b, emitGet(8));
+    b.push(0x45, 0x04, VOID);
+    emitBody(true, true);
+    b.push(0x05);
+    emitBody(false, true);
+    b.push(0x0b);
+    b.push(0x05);
+    pushBytes(b, emitGet(6));
+    pushBytes(b, emitI32Const(0));
+    b.push(0x4e);
+    pushBytes(b, emitSet(HASC_L));
+    for (f = 0; f < fLen; ++f) {
+      pushBytes(b, emitI32Const(CTRL_OFF_BASE + f * 4));
+      pushBytes(b, emitI32Load(0));
+      pushBytes(b, emitSet(OFF0 + f));
+    }
+    pushBytes(b, emitGet(8));
+    b.push(0x45, 0x04, VOID);
+    emitBody(true, false);
+    b.push(0x05);
+    emitBody(false, false);
+    b.push(0x0b);
+    b.push(0x0b);
+
+    return { locals: locals, body: b };
+  }
+
+  function buildScalarSumF64(useSimd) {
+    // params: 0=valsPtr, 1=startRow, 2=endRow -> f64 sum
+    // locals: 3=i, 4=lim, 5=acc:f64, (SIMD: 6=v0:v128, 7=v1:v128)
+    var b = [];
+    var locals = useSimd ? [[2, I32], [1, F64], [2, V128]] : [[2, I32], [1, F64]];
+
+    pushBytes(b, emitGet(1));
+    pushBytes(b, emitSet(3));
+    pushBytes(b, emitF64Const(0.0));
+    pushBytes(b, emitSet(5));
+
+    if (useSimd) {
+      pushBytes(b, emitV128Zero());
+      pushBytes(b, emitSet(6));
+      pushBytes(b, emitV128Zero());
+      pushBytes(b, emitSet(7));
+
+      // lim = endRow >= 4 ? endRow - 3 : 0
+      pushBytes(b, emitGet(2));
+      pushBytes(b, emitI32Const(4));
+      b.push(0x4f, 0x04, VOID);
+      pushBytes(b, emitGet(2));
+      pushBytes(b, emitI32Const(3));
+      b.push(0x6b);
+      pushBytes(b, emitSet(4));
+
+      b.push(0x02, VOID, 0x03, VOID);
+      pushBytes(b, emitGet(3));
+      pushBytes(b, emitGet(4));
+      b.push(0x4f, 0x0d, 0x01);
+
+      pushBytes(b, emitGet(6));
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitGet(3));
+      pushBytes(b, emitI32Const(3));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitV128Load(3, 0));
+      pushBytes(b, simdOp(0xf0)); // f64x2.add
+      pushBytes(b, emitSet(6));
+
+      pushBytes(b, emitGet(7));
+      pushBytes(b, emitGet(0));
+      pushBytes(b, emitGet(3));
+      pushBytes(b, emitI32Const(3));
+      b.push(0x74, 0x6a);
+      pushBytes(b, emitV128Load(3, 16));
+      pushBytes(b, simdOp(0xf0));
+      pushBytes(b, emitSet(7));
+
+      pushBytes(b, emitGet(3));
+      pushBytes(b, emitI32Const(4));
+      b.push(0x6a);
+      pushBytes(b, emitSet(3));
+      b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+      // v0 = v0 + v1; acc = lane0 + lane1
+      pushBytes(b, emitGet(6));
+      pushBytes(b, emitGet(7));
+      pushBytes(b, simdOp(0xf0));
+      pushBytes(b, emitTee(6));
+      pushBytes(b, simdOp(0x21));
+      b.push(0);
+      pushBytes(b, emitGet(6));
+      pushBytes(b, simdOp(0x21));
+      b.push(1);
+      b.push(0xa0);
+      pushBytes(b, emitSet(5));
+      b.push(0x0b);
+    }
+
+    // Scalar tail
+    b.push(0x02, VOID, 0x03, VOID);
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitGet(2));
+    b.push(0x4f, 0x0d, 0x01);
+    pushBytes(b, emitGet(5));
+    pushBytes(b, emitGet(0));
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitI32Const(3));
+    b.push(0x74, 0x6a);
+    pushBytes(b, emitF64Load(0));
+    b.push(0xa0);
+    pushBytes(b, emitSet(5));
+    pushBytes(b, emitGet(3));
+    pushBytes(b, emitI32Const(1));
+    b.push(0x6a);
+    pushBytes(b, emitSet(3));
+    b.push(0x0c, 0x00, 0x0b, 0x0b);
+
+    pushBytes(b, emitGet(5));
+    return { locals: locals, body: b };
+  }
+
+  function buildModuleBytes(useSimd) {
+    var types = [];
+    var typeMap = Object.create(null);
+    var funcs = [];
+
+    function internType(params, results) {
+      var key = params.join(',') + '>' + results.join(',');
+      if (typeMap[key] !== undefined) return typeMap[key];
+      var idx = types.length;
+      typeMap[key] = idx;
+      types.push({ params: params, results: results });
+      return idx;
+    }
+
+    function addFunc(name, params, results, built) {
+      var typeIdx = internType(params, results);
+      funcs.push({ name: name, typeIdx: typeIdx, locals: built.locals, body: built.body });
+    }
+
+    addFunc('packExactU32', [I32, I32, I32, I32], [], buildPackExactU32(useSimd));
+    addFunc('packMarkedU32', [I32, I32, I32, I32, I32], [], buildPackMarkedU32());
+    addFunc('packBitmask128U32', [I32, I32, I32], [], buildPackBitmask128U32(useSimd));
+    addFunc('packExactF64', [I32, I32, I32, F64], [I32], buildPackExactF64(useSimd));
+    addFunc('packRangeF64', [I32, I32, I32, F64, F64], [I32], buildPackRangeF64(useSimd));
+
+    addFunc('countPop1', [I32, I32], [I32], buildCountPopFixed(1, useSimd));
+    addFunc('countPop2', [I32, I32, I32], [I32], buildCountPopFixed(2, useSimd));
+    addFunc('countPop3', [I32, I32, I32, I32], [I32], buildCountPopFixed(3, useSimd));
+    addFunc('countPopN', [I32, I32], [I32], buildCountPopN(useSimd));
+
+    addFunc('extractActive1', [I32, I32, I32], [I32], buildExtractFixed(1, false, useSimd));
+    addFunc('extractActive2', [I32, I32, I32, I32], [I32], buildExtractFixed(2, false, useSimd));
+    addFunc('extractActive3', [I32, I32, I32, I32, I32], [I32], buildExtractFixed(3, false, useSimd));
+    addFunc('extractActiveN', [I32, I32, I32], [I32], buildExtractN(false, useSimd));
+
+    addFunc('extractExcl1', [I32, I32, I32, I32], [I32], buildExtractFixed(1, true, useSimd));
+    addFunc('extractExcl2', [I32, I32, I32, I32, I32], [I32], buildExtractFixed(2, true, useSimd));
+    addFunc('extractExcl3', [I32, I32, I32, I32, I32, I32], [I32], buildExtractFixed(3, true, useSimd));
+    addFunc('extractExclN', [I32, I32, I32, I32], [I32], buildExtractN(true, useSimd));
+
+    for (var f = 0; f <= 6; ++f) {
+      addFunc('coRange' + f, [I32, I32, I32, I32, I32, I32], [], buildCoScanKernel(f, 'range', useSimd));
+      addFunc('coIdxAdd' + f, [I32, I32, I32, I32, I32, I32], [], buildCoScanKernel(f, 'idxAdd', useSimd));
+      addFunc('coIdxSub' + f, [I32, I32, I32, I32, I32, I32], [], buildCoScanKernel(f, 'idxSub', useSimd));
+      addFunc('sdRange' + f, [I32, I32, I32, I32, I32, I32, I32, I32], [], buildSdScanKernel(f, 'range', useSimd));
+      addFunc('sdIdxAdd' + f, [I32, I32, I32, I32, I32, I32, I32, I32], [], buildSdScanKernel(f, 'idxAdd', useSimd));
+      addFunc('sdIdxSub' + f, [I32, I32, I32, I32, I32, I32, I32, I32], [], buildSdScanKernel(f, 'idxSub', useSimd));
+      addFunc('falconCube' + f, [I32, I32, I32, I32, I32, I32, I32], [], buildFalconCubeKernel(f, useSimd));
+      addFunc('falconSd' + f, [I32, I32, I32, I32, I32, I32, I32, I32, I32, I32], [], buildFalconSdKernel(f, useSimd));
+    }
+
+    addFunc('scalarSumF64', [I32, I32, I32], [F64], buildScalarSumF64(useSimd));
+    addFunc('falconBinDiscreteU32', [I32, I32, I32, I32, I32, I32], [], buildFalconBinDiscreteU32());
+    addFunc('falconBinArithF64', [I32, I32, I32, F64, F64, F64, I32, I32, I32, I32, I32], [], buildFalconBinArithF64());
+    addFunc('falconCsrScatter', [I32, I32, I32, I32, I32], [], buildFalconCsrScatter());
+    addFunc('falconFilterBinF64', [I32, I32, I32, I32, F64, F64, I32], [I32], buildFalconFilterBinF64());
+    addFunc('falconPrefixSumF64', [I32, I32, I32], [], buildFalconPrefixSumF64(useSimd));
+    addFunc('falconSliceSubF64', [I32, I32, I32, I32, I32], [], buildFalconSliceSubF64(useSimd));
+
+    // Type section (1)
+    var typePayload = lebU(types.length);
+    for (var ti = 0; ti < types.length; ++ti) {
+      var t = types[ti];
+      typePayload.push(0x60);
+      pushBytes(typePayload, lebU(t.params.length));
+      pushBytes(typePayload, t.params);
+      pushBytes(typePayload, lebU(t.results.length));
+      pushBytes(typePayload, t.results);
+    }
+
+    // Import section (2): env.memory (limits: min INITIAL_PAGES, max MAX_PAGES)
+    var importPayload = lebU(1);
+    pushBytes(importPayload, encodeStr('env'));
+    pushBytes(importPayload, encodeStr('memory'));
+    importPayload.push(0x02, 0x01); // memory import with max
+    pushBytes(importPayload, lebU(INITIAL_PAGES));
+    pushBytes(importPayload, lebU(MAX_PAGES));
+
+    // Function section (3)
+    var funcPayload = lebU(funcs.length);
+    for (var fi = 0; fi < funcs.length; ++fi) {
+      pushBytes(funcPayload, lebU(funcs[fi].typeIdx));
+    }
+
+    // Export section (7)
+    var exportPayload = lebU(funcs.length);
+    for (var ei = 0; ei < funcs.length; ++ei) {
+      pushBytes(exportPayload, encodeStr(funcs[ei].name));
+      exportPayload.push(0x00); // func
+      pushBytes(exportPayload, lebU(ei));
+    }
+
+    // Code section (10)
+    var codePayload = lebU(funcs.length);
+    for (var ci = 0; ci < funcs.length; ++ci) {
+      var fn = funcs[ci];
+      var fBody = lebU(fn.locals.length);
+      for (var li = 0; li < fn.locals.length; ++li) {
+        pushBytes(fBody, lebU(fn.locals[li][0]));
+        fBody.push(fn.locals[li][1]);
+      }
+      pushBytes(fBody, fn.body);
+      fBody.push(0x0b); // end function
+      pushBytes(codePayload, lebU(fBody.length));
+      pushBytes(codePayload, fBody);
+    }
+
+    var bytes = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    pushBytes(bytes, encodeSec(1, typePayload));
+    pushBytes(bytes, encodeSec(2, importPayload));
+    pushBytes(bytes, encodeSec(3, funcPayload));
+    pushBytes(bytes, encodeSec(7, exportPayload));
+    pushBytes(bytes, encodeSec(10, codePayload));
+    return new Uint8Array(bytes);
+  }
+
+  // ============================================================================
+  // Feature Detection & Global Singleton Module Compilation
+  // ============================================================================
+
+  var wasmCapable = typeof WebAssembly !== 'undefined'
+    && typeof WebAssembly.Module === 'function'
+    && typeof WebAssembly.Instance === 'function'
+    && typeof WebAssembly.Memory === 'function';
+
+  var simdChecked = false;
+  var simdCapable = false;
+  var cachedModule = null;
+  var cachedModuleError = null;
+
+  function isWasmSimdSupported() {
+    if (!wasmCapable) return false;
+    if (simdChecked) return simdCapable;
+    simdChecked = true;
+    try {
+      // Minimal 1-instruction v128.const + drop probe (body: 1+18+1+1=21=0x15 bytes)
+      var probe = new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+        0x03, 0x02, 0x01, 0x00,
+        0x0a, 0x17, 0x01, 0x15, 0x00,
+        0xfd, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x1a, 0x0b
+      ]);
+      simdCapable = typeof WebAssembly.validate === 'function'
+        ? WebAssembly.validate(probe)
+        : !!new WebAssembly.Module(probe);
+    } catch (_) {
+      simdCapable = false;
+    }
+    return simdCapable;
+  }
+
+  function getCompiledModule() {
+    if (cachedModule) return cachedModule;
+    if (cachedModuleError || !wasmCapable) return null;
+    try {
+      var useSimd = isWasmSimdSupported();
+      cachedModule = new WebAssembly.Module(buildModuleBytes(useSimd));
+      return cachedModule;
+    } catch (err) {
+      cachedModuleError = err && err.message ? err.message : String(err);
+      return null;
+    }
+  }
+
+  function getWasmSimdLastError() {
+    return cachedModuleError;
+  }
+
+  // ============================================================================
+  // Per-Instance Zero-Copy Linear Memory Arena + Kernel Dispatcher
+  // ============================================================================
+
+  function createWasmSimdEngine() {
+    var mod = getCompiledModule();
+    if (!mod) return null;
+
+    var memory;
+    var instance;
+    try {
+      memory = new WebAssembly.Memory({ initial: INITIAL_PAGES, maximum: MAX_PAGES });
+      instance = new WebAssembly.Instance(mod, { env: { memory: memory } });
+    } catch (err) {
+      cachedModuleError = err && err.message ? err.message : String(err);
+      return null;
+    }
+
+    var ex = instance.exports;
+    var ctrlU32 = new Uint32Array(memory.buffer, 0, 256);
+    var ctrlU8 = new Uint8Array(memory.buffer, 0, 1024);
+    var heapTop = HEAP_BASE;
+    var zeroedHighWater = HEAP_BASE;
+    var freeBlocks = []; // [{ ptr, size }] sorted/coalesced on free
+    var liveHandles = [];
+    var coRangeFns = [ex.coRange0, ex.coRange1, ex.coRange2, ex.coRange3, ex.coRange4, ex.coRange5, ex.coRange6];
+    var coIdxAddFns = [ex.coIdxAdd0, ex.coIdxAdd1, ex.coIdxAdd2, ex.coIdxAdd3, ex.coIdxAdd4, ex.coIdxAdd5, ex.coIdxAdd6];
+    var coIdxSubFns = [ex.coIdxSub0, ex.coIdxSub1, ex.coIdxSub2, ex.coIdxSub3, ex.coIdxSub4, ex.coIdxSub5, ex.coIdxSub6];
+    var sdRangeFns = [ex.sdRange0, ex.sdRange1, ex.sdRange2, ex.sdRange3, ex.sdRange4, ex.sdRange5, ex.sdRange6];
+    var sdIdxAddFns = [ex.sdIdxAdd0, ex.sdIdxAdd1, ex.sdIdxAdd2, ex.sdIdxAdd3, ex.sdIdxAdd4, ex.sdIdxAdd5, ex.sdIdxAdd6];
+    var sdIdxSubFns = [ex.sdIdxSub0, ex.sdIdxSub1, ex.sdIdxSub2, ex.sdIdxSub3, ex.sdIdxSub4, ex.sdIdxSub5, ex.sdIdxSub6];
+    var falconCubeFns = [ex.falconCube0, ex.falconCube1, ex.falconCube2, ex.falconCube3, ex.falconCube4, ex.falconCube5, ex.falconCube6];
+    var falconSdFns = [ex.falconSd0, ex.falconSd1, ex.falconSd2, ex.falconSd3, ex.falconSd4, ex.falconSd5, ex.falconSd6];
+
+    function refreshAllViews() {
+      var buf = memory.buffer;
+      ctrlU32 = new Uint32Array(buf, 0, 256);
+      ctrlU8 = new Uint8Array(buf, 0, 1024);
+      for (var i = 0; i < liveHandles.length; ++i) {
+        var h = liveHandles[i];
+        if (!h.alive) continue;
+        h.view = h.kind === 'f64'
+          ? new Float64Array(buf, h.ptr, h.length)
+          : (h.kind === 'u16'
+            ? new Uint16Array(buf, h.ptr, h.length)
+            : new Uint32Array(buf, h.ptr, h.length));
+        if (h.onRefresh) h.onRefresh(h.view);
+      }
+    }
+
+    function ensureBytes(minTotalBytes, exact) {
+      var curBytes = memory.buffer.byteLength;
+      if (minTotalBytes <= curBytes) return true;
+      var targetBytes;
+      if (exact) {
+        targetBytes = minTotalBytes;
+      } else {
+        targetBytes = curBytes;
+        while (targetBytes < minTotalBytes) {
+          targetBytes = targetBytes < (64 * 1024 * 1024)
+            ? targetBytes * 2
+            : (targetBytes + (32 * 1024 * 1024));
+        }
+        if (targetBytes < minTotalBytes) targetBytes = minTotalBytes;
+      }
+      var neededPages = Math.ceil((targetBytes - curBytes) / PAGE_SIZE);
+      var curPages = curBytes / PAGE_SIZE;
+      if (curPages + neededPages > MAX_PAGES) {
+        neededPages = Math.ceil((minTotalBytes - curBytes) / PAGE_SIZE);
+        if (curPages + neededPages > MAX_PAGES) return false;
+      }
+      try {
+        memory.grow(neededPages);
+      } catch (_) {
+        return false;
+      }
+      refreshAllViews();
+      return true;
+    }
+
+    function allocRaw(byteLength) {
+      var aligned = (byteLength + 15) & ~15;
+      if (aligned < 16) aligned = 16;
+
+      // Best-fit search in free list (typically tiny, < 32 blocks)
+      var bestIdx = -1;
+      var bestSize = 0x7fffffff;
+      for (var i = 0; i < freeBlocks.length; ++i) {
+        var fb = freeBlocks[i];
+        if (fb.size >= aligned && fb.size < bestSize) {
+          bestSize = fb.size;
+          bestIdx = i;
+          if (bestSize === aligned) break;
+        }
+      }
+      if (bestIdx >= 0) {
+        var chosen = freeBlocks[bestIdx];
+        var ptr = chosen.ptr;
+        if (chosen.size - aligned >= 64) {
+          chosen.ptr += aligned;
+          chosen.size -= aligned;
+        } else {
+          aligned = chosen.size;
+          freeBlocks.splice(bestIdx, 1);
+        }
+        return { needsZero: true, ptr: ptr, size: aligned };
+      }
+
+      var bumpPtr = heapTop;
+      if (!ensureBytes(bumpPtr + aligned)) {
+        return null;
+      }
+      var needsZero = bumpPtr < zeroedHighWater;
+      heapTop = bumpPtr + aligned;
+      if (heapTop > zeroedHighWater) zeroedHighWater = heapTop;
+      return { needsZero: needsZero, ptr: bumpPtr, size: aligned };
+    }
+
+    function freeRaw(ptr, size) {
+      if (!ptr || size <= 0) return;
+      // Insert sorted by ptr and coalesce neighbors
+      var insertAt = freeBlocks.length;
+      for (var i = 0; i < freeBlocks.length; ++i) {
+        if (freeBlocks[i].ptr > ptr) {
+          insertAt = i;
+          break;
+        }
+      }
+      freeBlocks.splice(insertAt, 0, { ptr: ptr, size: size });
+      // Coalesce with next
+      if (insertAt + 1 < freeBlocks.length) {
+        var cur = freeBlocks[insertAt];
+        var nxt = freeBlocks[insertAt + 1];
+        if (cur.ptr + cur.size === nxt.ptr) {
+          cur.size += nxt.size;
+          freeBlocks.splice(insertAt + 1, 1);
+        }
+      }
+      // Coalesce with prev
+      if (insertAt > 0) {
+        var prv = freeBlocks[insertAt - 1];
+        var c2 = freeBlocks[insertAt];
+        if (prv.ptr + prv.size === c2.ptr) {
+          prv.size += c2.size;
+          freeBlocks.splice(insertAt, 1);
+        }
+      }
+      // Reclaim tail into heapTop if top block is free
+      if (freeBlocks.length > 0) {
+        var last = freeBlocks[freeBlocks.length - 1];
+        if (last.ptr + last.size === heapTop) {
+          heapTop = last.ptr;
+          freeBlocks.pop();
+        }
+      }
+    }
+
+    function createHandle(kind, length, onRefresh) {
+      var elemBytes = kind === 'f64' ? 8 : (kind === 'u16' ? 2 : 4);
+      var allocLen = length > 0 ? length : 1;
+      var blk = allocRaw(allocLen * elemBytes);
+      if (!blk) return null;
+      var view = kind === 'f64'
+        ? new Float64Array(memory.buffer, blk.ptr, allocLen)
+        : (kind === 'u16'
+          ? new Uint16Array(memory.buffer, blk.ptr, allocLen)
+          : new Uint32Array(memory.buffer, blk.ptr, allocLen));
+      if (blk.needsZero) view.fill(0);
+      var handle = {
+        alive: true,
+        blockSize: blk.size,
+        idx: liveHandles.length,
+        kind: kind,
+        length: allocLen,
+        onRefresh: onRefresh || null,
+        ptr: blk.ptr,
+        view: view
+      };
+      liveHandles.push(handle);
+      return handle;
+    }
+
+    function freeHandle(handle) {
+      if (!handle || !handle.alive) return;
+      handle.alive = false;
+      handle.onRefresh = null;
+      var idx = handle.idx;
+      var lastIdx = liveHandles.length - 1;
+      if (idx >= 0 && idx <= lastIdx) {
+        if (idx !== lastIdx) {
+          var moved = liveHandles[lastIdx];
+          liveHandles[idx] = moved;
+          moved.idx = idx;
+        }
+        liveHandles.pop();
+      }
+      handle.idx = -1;
+      freeRaw(handle.ptr, handle.blockSize);
+    }
+
+    function reallocHandle(oldHandle, kind, nextLen, copyLen, onRefresh) {
+      var nextHandle = createHandle(kind, nextLen, onRefresh);
+      if (!nextHandle) return null;
+      if (oldHandle && oldHandle.alive && copyLen > 0) {
+        // oldHandle.view was automatically refreshed if memory.grow() happened inside createHandle!
+        var toCopy = copyLen < oldHandle.length ? copyLen : oldHandle.length;
+        if (toCopy > nextLen) toCopy = nextLen;
+        nextHandle.view.set(oldHandle.view.subarray(0, toCopy));
+      }
+      if (oldHandle) freeHandle(oldHandle);
+      return nextHandle;
+    }
+
+    // Ensures a TypedArray (either already in WASM memory or external JS heap) has a WASM byte pointer.
+    // For external arrays, mirrors once into cacheObj.wasmHandle and extends incrementally on append.
+    function ensureU32Ptr(arr, len, cacheObj) {
+      if (cacheObj && cacheObj._wasmHandle && cacheObj._wasmHandle.alive) {
+        return cacheObj._wasmHandle.ptr;
+      }
+      if (arr && arr.buffer === memory.buffer && arr.BYTES_PER_ELEMENT === 4) {
+        return arr.byteOffset;
+      }
+      if (!cacheObj) return -1;
+      var h = cacheObj._wasmMirror;
+      var need = len > 0 ? len : 1;
+      if (!h || !h.alive || h.length < need || cacheObj._wasmMirrorSrc !== arr) {
+        var cap = need < 64 ? 64 : need;
+        if (h && h.alive) freeHandle(h);
+        h = createHandle('u32', cap, null);
+        if (!h) return -1;
+        cacheObj._wasmMirror = h;
+        cacheObj._wasmMirrorSrc = arr;
+        cacheObj._wasmMirrorLen = 0;
+      }
+      var synced = cacheObj._wasmMirrorLen || 0;
+      if (synced < len) {
+        var dst = h.view;
+        if (arr.BYTES_PER_ELEMENT === 4 && arr instanceof Uint32Array) {
+          dst.set(arr.subarray(synced, len), synced);
+        } else {
+          for (var i = synced; i < len; ++i) dst[i] = arr[i];
+        }
+        cacheObj._wasmMirrorLen = len;
+      }
+      return h.ptr;
+    }
+
+    function ensureF64Ptr(colEntry, len) {
+      if (colEntry && colEntry._wasmHandle && colEntry._wasmHandle.alive) {
+        return colEntry._wasmHandle.ptr;
+      }
+      var vals = colEntry.values;
+      if (vals && vals.buffer === memory.buffer) {
+        return vals.byteOffset;
+      }
+      var h = colEntry._wasmMirror;
+      var need = len > 0 ? len : 1;
+      if (!h || !h.alive || h.length < need || colEntry._wasmMirrorSrc !== vals) {
+        var cap = need < 64 ? 64 : need;
+        if (h && h.alive) freeHandle(h);
+        h = createHandle('f64', cap, null);
+        if (!h) return -1;
+        colEntry._wasmMirror = h;
+        colEntry._wasmMirrorSrc = vals;
+        colEntry._wasmMirrorLen = 0;
+      }
+      var synced = colEntry._wasmMirrorLen || 0;
+      if (synced < len) {
+        h.view.set(vals.subarray(synced, len), synced);
+        colEntry._wasmMirrorLen = len;
+      }
+      return h.ptr;
+    }
+
+    // Reusable temporary mirror for standalone one-off calls (e.g. marks array)
+    var scratchMarksHandle = null;
+    function ensureMarksPtr(marks) {
+      if (marks && marks.buffer === memory.buffer) return marks.byteOffset;
+      var len = marks.length;
+      if (!scratchMarksHandle || !scratchMarksHandle.alive || scratchMarksHandle.length < len) {
+        var cap = len < 64 ? 64 : len;
+        scratchMarksHandle = reallocHandle(scratchMarksHandle, 'u32', cap, 0, null);
+        if (!scratchMarksHandle) return -1;
+      }
+      scratchMarksHandle.view.set(marks);
+      return scratchMarksHandle.ptr;
+    }
+
+    function writeCtrlPtrs(ctrlOffsetU32, ptrs, count) {
+      for (var i = 0; i < count; ++i) {
+        ctrlU32[ctrlOffsetU32 + i] = ptrs[i];
+      }
+    }
+
+    function resolveCOffArg(cOff, offs, fLen) {
+      if (cOff === 0) {
+        var contig = true;
+        for (var k = 0; k < fLen; ++k) {
+          if (offs[k] !== k + 1) {
+            contig = false;
+            break;
+          }
+        }
+        if (contig) return -2;
+      }
+      return cOff >= 0 ? (cOff << 3) : -1;
+    }
+
+    return {
+      allocF64: function(len, onRefresh) { return createHandle('f64', len, onRefresh); },
+      allocU16: function(len, onRefresh) { return createHandle('u16', len, onRefresh); },
+      allocU32: function(len, onRefresh) { return createHandle('u32', len, onRefresh); },
+      coScanIdx: function(dPtrs, sPtrs, groupCount, kpiPtr, stride, cOff, offs, colPtrs, fLen, idxPtr, rowCount, add) {
+        var i;
+        for (i = 0; i < groupCount; ++i) {
+          ctrlU32[i] = dPtrs[i];
+          ctrlU32[5 + i] = sPtrs[i];
+        }
+        var cOffArg = resolveCOffArg(cOff, offs, fLen);
+        for (i = 0; i < fLen; ++i) {
+          ctrlU32[10 + i] = colPtrs[i];
+          if (cOffArg !== -2) ctrlU32[16 + i] = offs[i] << 3;
+        }
+        var fn = add ? coIdxAddFns[fLen] : coIdxSubFns[fLen];
+        fn(groupCount, kpiPtr, stride << 3, cOffArg, idxPtr, rowCount);
+      },
+      coScanRange: function(dPtrs, sPtrs, groupCount, kpiPtr, stride, cOff, offs, colPtrs, fLen, startRow, endRow) {
+        var i;
+        for (i = 0; i < groupCount; ++i) {
+          ctrlU32[i] = dPtrs[i];
+          ctrlU32[5 + i] = sPtrs[i];
+        }
+        var cOffArg = resolveCOffArg(cOff, offs, fLen);
+        for (i = 0; i < fLen; ++i) {
+          ctrlU32[10 + i] = colPtrs[i];
+          if (cOffArg !== -2) ctrlU32[16 + i] = offs[i] << 3;
+        }
+        coRangeFns[fLen](groupCount, kpiPtr, stride << 3, cOffArg, startRow, endRow);
+      },
+      countPop1: ex.countPop1,
+      countPop2: ex.countPop2,
+      countPop3: ex.countPop3,
+      countPopN: function(ptrs, count, wordCount) {
+        if (count > MAX_CTRL_BITSETS) return -1;
+        writeCtrlPtrs(32, ptrs, count);
+        return ex.countPopN(count, wordCount);
+      },
+      ensureF64Ptr: ensureF64Ptr,
+      ensureMarksPtr: ensureMarksPtr,
+      ensureU32Ptr: ensureU32Ptr,
+      extractActive1: ex.extractActive1,
+      extractActive2: ex.extractActive2,
+      extractActive3: ex.extractActive3,
+      extractActiveN: function(ptrs, count, wordCount, outPtr) {
+        if (count > MAX_CTRL_BITSETS) return -1;
+        writeCtrlPtrs(32, ptrs, count);
+        return ex.extractActiveN(count, wordCount, outPtr);
+      },
+      extractExcl1: ex.extractExcl1,
+      extractExcl2: ex.extractExcl2,
+      extractExcl3: ex.extractExcl3,
+      extractExclN: function(ptrs, count, wordCount, tailMask, outPtr) {
+        if (count > MAX_CTRL_BITSETS) return -1;
+        writeCtrlPtrs(32, ptrs, count);
+        return ex.extractExclN(count, wordCount, tailMask, outPtr);
+      },
+      falconBinArithF64: ex.falconBinArithF64,
+      falconBinDiscreteU32: ex.falconBinDiscreteU32,
+      falconBuildCubes: function(cubePtrs, sPtrs, planeBytes, groupCount, kpiCubePtr, stride, cOff, offs, colPtrs, fLen, rowBinsPtr, rowIdxPtr, baseCount) {
+        var i;
+        for (i = 0; i < groupCount; ++i) {
+          ctrlU32[i] = cubePtrs[i];
+          ctrlU32[5 + i] = sPtrs[i];
+          ctrlU32[22 + i] = planeBytes[i];
+        }
+        var cOffArg = resolveCOffArg(cOff, offs, fLen);
+        for (i = 0; i < fLen; ++i) {
+          ctrlU32[10 + i] = colPtrs[i];
+          if (cOffArg !== -2) ctrlU32[16 + i] = offs[i] << 3;
+        }
+        falconCubeFns[fLen](groupCount, kpiCubePtr, stride << 3, cOffArg, rowBinsPtr, rowIdxPtr, baseCount);
+      },
+      falconBuildSplitCube: function(cubePtr, pSlotsPtr, sCodesPtr, sStride, planeBytes, stride, cOff, offs, colPtrs, fLen, rowBinsPtr, rowIdxPtr, baseCount) {
+        var cOffArg = resolveCOffArg(cOff, offs, fLen);
+        for (var i = 0; i < fLen; ++i) {
+          ctrlU32[10 + i] = colPtrs[i];
+          if (cOffArg !== -2) ctrlU32[16 + i] = offs[i] << 3;
+        }
+        falconSdFns[fLen](cubePtr, pSlotsPtr, sCodesPtr, sStride, planeBytes, stride << 3, cOffArg, rowBinsPtr, rowIdxPtr, baseCount);
+      },
+      falconCsrScatter: ex.falconCsrScatter,
+      falconFilterBinF64: ex.falconFilterBinF64,
+      falconPrefixSumF64: ex.falconPrefixSumF64,
+      falconSliceSubF64: ex.falconSliceSubF64,
+      freeHandle: freeHandle,
+      isInArena: function(arr) { return !!(arr && arr.buffer === memory.buffer); },
+      memory: memory,
+      packBitmask128U32: function(codesPtr, marks, markVersion, bitsPtr, n) {
+        ctrlU32[96] = 0;
+        ctrlU32[97] = 0;
+        ctrlU32[98] = 0;
+        ctrlU32[99] = 0;
+        var mLen = marks.length < 128 ? marks.length : 128;
+        for (var c = 0; c < mLen; ++c) {
+          if (marks[c] === markVersion) {
+            ctrlU8[CTRL_BITMASK_BASE + (c >>> 3)] |= (1 << (c & 7));
+          }
+        }
+        ex.packBitmask128U32(codesPtr, bitsPtr, n);
+      },
+      packExactF64: ex.packExactF64,
+      packExactU32: ex.packExactU32,
+      packMarkedU32: ex.packMarkedU32,
+      packRangeF64: ex.packRangeF64,
+      reallocF64: function(oldH, nextLen, copyLen, onRefresh) { return reallocHandle(oldH, 'f64', nextLen, copyLen, onRefresh); },
+      reallocU32: function(oldH, nextLen, copyLen, onRefresh) { return reallocHandle(oldH, 'u32', nextLen, copyLen, onRefresh); },
+      reserve: function(minTotalBytes) { return ensureBytes(minTotalBytes, true); },
+      scalarSumF64: ex.scalarSumF64,
+      sdScanIdx: function(dataPtr, pSlotsPtr, sCodesPtr, sStride, stride, cOff, offs, colPtrs, fLen, idxPtr, rowCount, add) {
+        var cOffArg = resolveCOffArg(cOff, offs, fLen);
+        for (var i = 0; i < fLen; ++i) {
+          ctrlU32[10 + i] = colPtrs[i];
+          if (cOffArg !== -2) ctrlU32[16 + i] = offs[i] << 3;
+        }
+        var fn = add ? sdIdxAddFns[fLen] : sdIdxSubFns[fLen];
+        fn(dataPtr, pSlotsPtr, sCodesPtr, sStride, stride << 3, cOffArg, idxPtr, rowCount);
+      },
+      sdScanRange: function(dataPtr, pSlotsPtr, sCodesPtr, sStride, stride, cOff, offs, colPtrs, fLen, startRow, endRow) {
+        var cOffArg = resolveCOffArg(cOff, offs, fLen);
+        for (var i = 0; i < fLen; ++i) {
+          ctrlU32[10 + i] = colPtrs[i];
+          if (cOffArg !== -2) ctrlU32[16 + i] = offs[i] << 3;
+        }
+        sdRangeFns[fLen](dataPtr, pSlotsPtr, sCodesPtr, sStride, stride << 3, cOffArg, startRow, endRow);
+      },
+      simdEnabled: isWasmSimdSupported()
+    };
+  }
+
+  var DEFAULT_WASM_THRESHOLD = 16384;
+
   var defaultRuntimeOptions = {
-    wasm: true
+    wasm: 'auto',
+    wasmThreshold: DEFAULT_WASM_THRESHOLD
   };
+
+  function normalizeWasmMode(value, fallback) {
+    if (value === 'auto') return 'auto';
+    if (value === true || value === 'on') return 'on';
+    if (value === false || value === 'off') return 'off';
+    return fallback;
+  }
+
+  function normalizeWasmThreshold(value, fallback) {
+    if (typeof value === 'number' && isFinite(value) && value >= 0) {
+      return Math.floor(value);
+    }
+    return fallback;
+  }
 
   var sharedRuntimeState = {
     error: null,
@@ -5136,12 +9512,26 @@
     return sharedRuntimeState.runtime;
   }
 
-  function currentRuntimeInfo(enabled) {
+  function shouldUseSimdEngine(mode, threshold, rowCount, hasEngine) {
+    if (mode === 'off') return false;
+    if (!sharedRuntimeState.supported) return false;
+    if (getWasmSimdLastError()) return false;
+    if (mode === 'on') return true;
+    return isWasmSimdSupported() && (hasEngine || (typeof rowCount === 'number' && rowCount >= threshold));
+  }
+
+  function currentRuntimeInfo(mode, threshold, rowCount, hasEngine) {
+    var simdErr = getWasmSimdLastError();
+    var errMsg = simdErr || (sharedRuntimeState.error ? String(sharedRuntimeState.error.message || sharedRuntimeState.error) : null);
+    var activeWasm = !errMsg && shouldUseSimdEngine(mode, threshold, rowCount, hasEngine);
     return {
-      active: sharedRuntimeState.runtime && enabled ? 'wasm' : 'js',
-      lastError: sharedRuntimeState.error ? String(sharedRuntimeState.error.message || sharedRuntimeState.error) : null,
-      wasmEnabled: enabled !== false,
-      wasmSupported: sharedRuntimeState.supported
+      active: activeWasm ? 'wasm' : 'js',
+      lastError: errMsg,
+      simdSupported: isWasmSimdSupported(),
+      wasmEnabled: mode !== 'off',
+      wasmMode: mode,
+      wasmSupported: sharedRuntimeState.supported,
+      wasmThreshold: threshold
     };
   }
 
@@ -5235,28 +9625,65 @@
   }
 
   function createWasmRuntimeController(options) {
-    var enabled = options && Object.prototype.hasOwnProperty.call(options, 'wasm')
-      ? options.wasm !== false
-      : defaultRuntimeOptions.wasm !== false;
+    var mode = options && Object.prototype.hasOwnProperty.call(options, 'wasm')
+      ? normalizeWasmMode(options.wasm, defaultRuntimeOptions.wasm)
+      : defaultRuntimeOptions.wasm;
+    var threshold = options && Object.prototype.hasOwnProperty.call(options, 'wasmThreshold')
+      ? normalizeWasmThreshold(options.wasmThreshold, defaultRuntimeOptions.wasmThreshold)
+      : defaultRuntimeOptions.wasmThreshold;
+    var simdEngine = null;
+    var simdInitTried = false;
+    var arenaReserved = false;
     var denseLookupState = {
       marks: new Uint32Array(0),
       version: 1,
       scratch: new Uint32Array(0)
     };
 
-    function configureRuntime(nextOptions) {
-      if (nextOptions && Object.prototype.hasOwnProperty.call(nextOptions, 'wasm')) {
-        enabled = nextOptions.wasm !== false;
+    function configureRuntime(nextOptions, rowCount) {
+      if (nextOptions) {
+        if (Object.prototype.hasOwnProperty.call(nextOptions, 'wasm')) {
+          mode = normalizeWasmMode(nextOptions.wasm, mode);
+        }
+        if (Object.prototype.hasOwnProperty.call(nextOptions, 'wasmThreshold')) {
+          threshold = normalizeWasmThreshold(nextOptions.wasmThreshold, threshold);
+        }
       }
-      return currentRuntimeInfo(enabled);
+      return currentRuntimeInfo(mode, threshold, rowCount || 0, simdEngine !== null);
     }
 
-    function runtimeInfo() {
-      return currentRuntimeInfo(enabled);
+    function runtimeInfo(rowCount) {
+      return currentRuntimeInfo(mode, threshold, rowCount || 0, simdEngine !== null);
+    }
+
+    function getSimdEngine(rowCount) {
+      if (!shouldUseSimdEngine(mode, threshold, rowCount, simdEngine !== null)) {
+        return null;
+      }
+      if (!simdEngine) {
+        if (simdInitTried) return null;
+        simdInitTried = true;
+        simdEngine = createWasmSimdEngine();
+      }
+      if (simdEngine && !arenaReserved && typeof rowCount === 'number' && rowCount >= DEFAULT_WASM_THRESHOLD) {
+        arenaReserved = true;
+        var estBytes = rowCount * 64;
+        if (estBytes > 128 * 1024 * 1024) estBytes = 128 * 1024 * 1024;
+        simdEngine.reserve(estBytes);
+      }
+      return simdEngine;
+    }
+
+    function getExistingSimdEngine() {
+      return simdEngine;
+    }
+
+    function isWasmEnabled() {
+      return mode !== 'off';
     }
 
     function canUseWasmScan() {
-      return !!getSharedRuntime(enabled);
+      return mode !== 'off' && !!getSharedRuntime(true);
     }
 
     function findMatches(codes, targetCodes, maxCodeHint) {
@@ -5264,7 +9691,8 @@
         return new Uint32Array(0);
       }
 
-      var runtime = getSharedRuntime(enabled);
+      var allowLegacyWasm = mode === 'on' || (mode === 'auto' && codes.length >= threshold);
+      var runtime = getSharedRuntime(allowLegacyWasm);
       var maxTargetCode;
 
       if (runtime) {
@@ -5305,6 +9733,9 @@
       canUseWasmScan: canUseWasmScan,
       configureRuntime: configureRuntime,
       findEncodedMatches: findMatches,
+      getExistingSimdEngine: getExistingSimdEngine,
+      getSimdEngine: getSimdEngine,
+      isWasmEnabled: isWasmEnabled,
       runtimeInfo: runtimeInfo
     };
   }
@@ -5312,14 +9743,19 @@
   var defaultRuntimeController = createWasmRuntimeController();
 
   function configureWasmRuntime(options) {
-    if (options && Object.prototype.hasOwnProperty.call(options, 'wasm')) {
-      defaultRuntimeOptions.wasm = options.wasm !== false;
+    if (options) {
+      if (Object.prototype.hasOwnProperty.call(options, 'wasm')) {
+        defaultRuntimeOptions.wasm = normalizeWasmMode(options.wasm, defaultRuntimeOptions.wasm);
+      }
+      if (Object.prototype.hasOwnProperty.call(options, 'wasmThreshold')) {
+        defaultRuntimeOptions.wasmThreshold = normalizeWasmThreshold(options.wasmThreshold, defaultRuntimeOptions.wasmThreshold);
+      }
     }
-    return defaultRuntimeController.configureRuntime(options);
+    return defaultRuntimeController.configureRuntime(options, 0);
   }
 
   function getWasmRuntimeInfo() {
-    return defaultRuntimeController.runtimeInfo();
+    return defaultRuntimeController.runtimeInfo(0);
   }
 
   function isFiniteNumber(value) {
@@ -6738,10 +11174,19 @@
 
     var cf = createCrossfilterInstance(crossfilter, options);
 
-    if (typeof cf.configureRuntime === "function") {
-      cf.configureRuntime({ wasm: options.wasm !== false });
-    } else {
-      crossfilter.configureRuntime({ wasm: options.wasm !== false });
+    if (options.wasm !== undefined || options.wasmThreshold !== undefined) {
+      var runtimeOpts = {};
+      if (options.wasm !== undefined) {
+        runtimeOpts.wasm = options.wasm;
+      }
+      if (options.wasmThreshold !== undefined) {
+        runtimeOpts.wasmThreshold = options.wasmThreshold;
+      }
+      if (typeof cf.configureRuntime === "function") {
+        cf.configureRuntime(runtimeOpts);
+      } else {
+        crossfilter.configureRuntime(runtimeOpts);
+      }
     }
 
     var groupSpecs = options.groups || [];
@@ -6790,7 +11235,7 @@
       }
 
       for (field in currentFilters) {
-        if (seen.has(field)) {
+        if (seen.has(field) || !currentFilters[field]) {
           continue;
         }
         if (dimensions[field]) {
@@ -7125,6 +11570,9 @@
         for (var dimensionIndex = 0; dimensionIndex < dimensionFields.length; ++dimensionIndex) {
           dimensions[dimensionFields[dimensionIndex]].dispose();
         }
+        if (typeof cf._disposeWasm === "function") {
+          cf._disposeWasm();
+        }
       },
       createGroup: function(spec) {
         var groupDimension = ensureDimension(dimensions, dimensionFields, cf, spec.field);
@@ -7284,6 +11732,7 @@
       "        runtime = self.crossfilter.createDashboardRuntime({",
       "          table: table,",
       "          wasm: message.payload.wasm,",
+      "          wasmThreshold: message.payload.wasmThreshold,",
       "          dimensions: message.payload.dimensions,",
       "          groups: message.payload.groups,",
       "          kpis: message.payload.kpis",
@@ -7446,7 +11895,8 @@
           dimensions: options.dimensions || [],
           groups: options.groups || [],
           kpis: options.kpis || [],
-          wasm: options.wasm !== false
+          wasm: options.wasm === undefined ? "auto" : options.wasm,
+          wasmThreshold: options.wasmThreshold
         };
 
     if (options.arrowBuffer) {
@@ -8111,6 +12561,69 @@ function copyColumnValues(target, targetOffset, source, length) {
     target[targetOffset + rowIndex] = source == null ? undefined : getValueByKind(source, rowIndex, sourceKind);
   }
 }
+function tryMergeArrowDictionaryColumn(batches, field, totalLength) {
+  if (totalLength <= 0) {
+    return null;
+  }
+  var mergedChunks = [];
+  var chunkEnds = [];
+  var running = 0;
+  for (var b = 0; b < batches.length; ++b) {
+    var col = batches[b].columns[field];
+    if (!col || !Array.isArray(col.data) || !col.data.length) {
+      return null;
+    }
+    var chunks = col.data;
+    var batchTotal = 0;
+    for (var c = 0; c < chunks.length; ++c) {
+      var chunk = chunks[c];
+      if (
+        !chunk
+        || !chunk.dictionary
+        || typeof chunk.dictionary.get !== 'function'
+        || typeof chunk.dictionary.length !== 'number'
+        || !isIntegerTypedArray(chunk.values)
+        || chunk.values.length < chunk.length
+        || !hasValidNullBitmap(chunk)
+      ) {
+        return null;
+      }
+      if (chunk.length > 0) {
+        mergedChunks.push(chunk);
+        running += chunk.length;
+        chunkEnds.push(running);
+        batchTotal += chunk.length;
+      }
+    }
+    if (batchTotal !== batches[b].length) {
+      return null;
+    }
+  }
+  if (!mergedChunks.length || running !== totalLength) {
+    return null;
+  }
+  return {
+    data: mergedChunks,
+    length: totalLength,
+    get: function(idx) {
+      if (idx < 0 || idx >= totalLength) return undefined;
+      var lo = 0;
+      var hi = chunkEnds.length - 1;
+      while (lo < hi) {
+        var mid = (lo + hi) >>> 1;
+        if (idx < chunkEnds[mid]) hi = mid;
+        else lo = mid + 1;
+      }
+      var targetChunk = mergedChunks[lo];
+      var localIdx = lo === 0 ? idx : idx - chunkEnds[lo - 1];
+      if (targetChunk.nullCount > 0) {
+        var bitIdx = (typeof targetChunk.offset === 'number' ? targetChunk.offset : 0) + localIdx;
+        if (!(targetChunk.nullBitmap[bitIdx >>> 3] & (1 << (bitIdx & 7)))) return null;
+      }
+      return targetChunk.dictionary.get(targetChunk.values[localIdx]);
+    }
+  };
+}
 function mergeProjectedBatches(batches) {
   if (!batches.length) {
     return null;
@@ -8122,6 +12635,8 @@ function mergeProjectedBatches(batches) {
   var fields = batches[0].fields.slice();
   var totalLength = 0;
   var columns = {};
+  var mergedZeroCopy = new Uint8Array(fields.length);
+  var copyCount = 0;
 
   for (var batchIndex = 0; batchIndex < batches.length; ++batchIndex) {
     totalLength += batches[batchIndex].length;
@@ -8129,17 +12644,27 @@ function mergeProjectedBatches(batches) {
 
   for (var fieldIndex = 0; fieldIndex < fields.length; ++fieldIndex) {
     var mergeField = fields[fieldIndex];
-    columns[mergeField] = allocateMergedColumnForBatches(batches, mergeField, totalLength);
+    var mergedDict = tryMergeArrowDictionaryColumn(batches, mergeField, totalLength);
+    if (mergedDict) {
+      columns[mergeField] = mergedDict;
+      mergedZeroCopy[fieldIndex] = 1;
+    } else {
+      columns[mergeField] = allocateMergedColumnForBatches(batches, mergeField, totalLength);
+      ++copyCount;
+    }
   }
 
-  var offset = 0;
-  for (batchIndex = 0; batchIndex < batches.length; ++batchIndex) {
-    var batch = batches[batchIndex];
-    for (fieldIndex = 0; fieldIndex < fields.length; ++fieldIndex) {
-      var field = fields[fieldIndex];
-      copyColumnValues(columns[field], offset, batch.columns[field], batch.length);
+  if (copyCount > 0) {
+    var offset = 0;
+    for (batchIndex = 0; batchIndex < batches.length; ++batchIndex) {
+      var batch = batches[batchIndex];
+      for (fieldIndex = 0; fieldIndex < fields.length; ++fieldIndex) {
+        if (mergedZeroCopy[fieldIndex]) continue;
+        var field = fields[fieldIndex];
+        copyColumnValues(columns[field], offset, batch.columns[field], batch.length);
+      }
+      offset += batch.length;
     }
-    offset += batch.length;
   }
 
   return {
@@ -8435,6 +12960,7 @@ function ensureRuntimeFromColumns(batchSpec) {
     },
     columns: batchSpec.columns,
     wasm: runtimeConfig.wasm,
+    wasmThreshold: runtimeConfig.wasmThreshold,
     dimensions: runtimeConfig.dimensions,
     groups: runtimeConfig.groups,
     kpis: runtimeConfig.kpis
@@ -8450,6 +12976,7 @@ function ensureEmptyRuntime() {
   runtime = self.crossfilter.createDashboardRuntime({
     records: [],
     wasm: runtimeConfig.wasm,
+    wasmThreshold: runtimeConfig.wasmThreshold,
     dimensions: runtimeConfig.dimensions,
     groups: runtimeConfig.groups,
     kpis: runtimeConfig.kpis
@@ -8485,8 +13012,15 @@ function progressPayload(status, extra) {
     runtime: runtime ? runtime.runtimeInfo() : {
       active: 'js',
       lastError: baseRuntimeInfo.lastError,
-      wasmEnabled: runtimeConfig ? runtimeConfig.wasm !== false : baseRuntimeInfo.wasmEnabled,
-      wasmSupported: baseRuntimeInfo.wasmSupported
+      simdSupported: baseRuntimeInfo.simdSupported,
+      wasmEnabled: runtimeConfig ? runtimeConfig.wasm !== false && runtimeConfig.wasm !== 'off' : baseRuntimeInfo.wasmEnabled,
+      wasmMode: runtimeConfig
+        ? (runtimeConfig.wasm === false || runtimeConfig.wasm === 'off' ? 'off' : (runtimeConfig.wasm === true || runtimeConfig.wasm === 'on' ? 'on' : 'auto'))
+        : baseRuntimeInfo.wasmMode,
+      wasmSupported: baseRuntimeInfo.wasmSupported,
+      wasmThreshold: runtimeConfig && typeof runtimeConfig.wasmThreshold === 'number'
+        ? Math.floor(runtimeConfig.wasmThreshold)
+        : baseRuntimeInfo.wasmThreshold
     },
     sources: cloneSourceProgressMap(sources),
     status: status,
@@ -9050,6 +13584,7 @@ self.onmessage = async function(event) {
             ? Math.floor(message.payload.batchCoalesceRows)
             : 65536,
           wasm: message.payload.wasm,
+          wasmThreshold: message.payload.wasmThreshold,
           dimensions: message.payload.dimensions,
           groups: message.payload.groups,
           kpis: message.payload.kpis,
@@ -9273,7 +13808,8 @@ self.onmessage = async function(event) {
       batchCoalesceRows: options.batchCoalesceRows,
       maxRows: options.maxRows,
       maxBytes: options.maxBytes,
-      wasm: options.wasm !== false
+      wasm: options.wasm === undefined ? 'auto' : options.wasm,
+      wasmThreshold: options.wasmThreshold
     };
 
     if (!sources && options.arrowBuffer) {
@@ -9364,6 +13900,8 @@ self.onmessage = async function(event) {
 
   // constants
   var REMOVED_INDEX = -1;
+  var _numHashF64 = new Float64Array(1);
+  var _numHashU32 = new Uint32Array(_numHashF64.buffer);
   var EMPTY_ARRAY = [];
   var utf8FatalDecoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8', { fatal: true }) : null;
   var utf8Decoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
@@ -9422,8 +13960,32 @@ self.onmessage = async function(event) {
       onChange: onChange,
       isElementFiltered: isElementFiltered,
       takeColumns: takeColumns,
-      configureRuntime: runtimeController.configureRuntime,
-      runtimeInfo: runtimeController.runtimeInfo,
+      configureRuntime: function(options) {
+        invalidateBrushState();
+        return runtimeController.configureRuntime(options, n);
+      },
+      _disposeWasm: function() {
+        invalidateBrushState();
+        var wasmD = getExistingWasmEngine();
+        if (wasmD) {
+          if (activeRowsHandle) { wasmD.freeHandle(activeRowsHandle); activeRowsHandle = null; }
+          if (excludedRowsHandle) { wasmD.freeHandle(excludedRowsHandle); excludedRowsHandle = null; }
+          if (dimActiveRowsHandle) { wasmD.freeHandle(dimActiveRowsHandle); dimActiveRowsHandle = null; }
+          for (var nf in numericColumns) {
+            var ne = numericColumns[nf];
+            if (ne._wasmHandle) { wasmD.freeHandle(ne._wasmHandle); ne._wasmHandle = null; }
+            if (ne._wasmMirror) { wasmD.freeHandle(ne._wasmMirror); ne._wasmMirror = null; }
+          }
+          for (var sf in splitColumns) {
+            var se = splitColumns[sf];
+            if (se._wasmHandle) { wasmD.freeHandle(se._wasmHandle); se._wasmHandle = null; }
+            if (se._wasmMirror) { wasmD.freeHandle(se._wasmMirror); se._wasmMirror = null; }
+          }
+        }
+      },
+      runtimeInfo: function() {
+        return runtimeController.runtimeInfo(n);
+      },
       _filteredCount: filteredCount,
       _filteredIndexesSlice: filteredIndexesSlice,
       _flushGroups: flushGroups,
@@ -9431,9 +13993,17 @@ self.onmessage = async function(event) {
       _withTransientFilters: withTransientFilters
     };
 
+    function getActiveWasmEngine() {
+      return runtimeController.getSimdEngine(n);
+    }
+
+    function getExistingWasmEngine() {
+      return runtimeController.getExistingSimdEngine();
+    }
+
     var data = [], // the records
         n = 0, // the number of records; data.length
-        filterStore = createFilterBitsetStore(), // per-dimension 1-bit filter bitsets
+        filterStore = createFilterBitsetStore(getActiveWasmEngine, getExistingWasmEngine), // per-dimension 1-bit filter bitsets
         filterListeners = [], // when the filters change
         dataListeners = [], // when data is added
         removeDataListeners = [], // when data is removed
@@ -9448,9 +14018,12 @@ self.onmessage = async function(event) {
         activeCountDirty = true,
         activeCountCached = 0,
         activeRowsBuf = new Uint32Array(0),
+        activeRowsHandle = null,
         activeRowsLength = 0,
         excludedRowsBuf = new Uint32Array(0),
+        excludedRowsHandle = null,
         dimActiveRowsBuf = new Uint32Array(0),
+        dimActiveRowsHandle = null,
         deltaAddedBuf = new Uint32Array(0),
         deltaRemovedBuf = new Uint32Array(0),
         deltaWorkBuf = new Uint32Array(0),
@@ -9468,12 +14041,19 @@ self.onmessage = async function(event) {
         brushFalcon = null,
         brushBuildFailed = false;
 
+    function clearBrushFalcon() {
+      if (brushFalcon && typeof brushFalcon.dispose === 'function') {
+        brushFalcon.dispose();
+      }
+      brushFalcon = null;
+    }
+
     function invalidateBrushState() {
       brushDimSlot = null;
       brushActive = false;
       brushQueryKind = null;
       brushDimSource = null;
-      brushFalcon = null;
+      clearBrushFalcon();
       brushBuildFailed = false;
     }
 
@@ -9725,13 +14305,70 @@ self.onmessage = async function(event) {
       return expectedStart === n;
     }
 
+    function ensureActiveRowsCap(needed) {
+      var wasm = getActiveWasmEngine();
+      if (wasm) {
+        if (activeRowsHandle && activeRowsHandle.alive && activeRowsHandle.length >= needed) {
+          return activeRowsHandle;
+        }
+        var nextCap = activeRowsBuf.length || 64;
+        while (nextCap < needed) nextCap <<= 1;
+        var h = wasm.reallocU32(activeRowsHandle, nextCap, 0, function(v) { activeRowsBuf = v; });
+        if (h) {
+          activeRowsHandle = h;
+          activeRowsBuf = h.view;
+          return h;
+        }
+      }
+      activeRowsBuf = ensureUint32Capacity(activeRowsBuf, needed);
+      return null;
+    }
+
+    function ensureExcludedRowsCap(needed) {
+      var wasm = getActiveWasmEngine();
+      if (wasm) {
+        if (excludedRowsHandle && excludedRowsHandle.alive && excludedRowsHandle.length >= needed) {
+          return excludedRowsHandle;
+        }
+        var nextCap = excludedRowsBuf.length || 64;
+        while (nextCap < needed) nextCap <<= 1;
+        var h = wasm.reallocU32(excludedRowsHandle, nextCap, 0, function(v) { excludedRowsBuf = v; });
+        if (h) {
+          excludedRowsHandle = h;
+          excludedRowsBuf = h.view;
+          return h;
+        }
+      }
+      excludedRowsBuf = ensureUint32Capacity(excludedRowsBuf, needed);
+      return null;
+    }
+
+    function ensureDimActiveRowsCap(needed) {
+      var wasm = getActiveWasmEngine();
+      if (wasm) {
+        if (dimActiveRowsHandle && dimActiveRowsHandle.alive && dimActiveRowsHandle.length >= needed) {
+          return dimActiveRowsHandle;
+        }
+        var nextCap = dimActiveRowsBuf.length || 64;
+        while (nextCap < needed) nextCap <<= 1;
+        var h = wasm.reallocU32(dimActiveRowsHandle, nextCap, 0, function(v) { dimActiveRowsBuf = v; });
+        if (h) {
+          dimActiveRowsHandle = h;
+          dimActiveRowsBuf = h.view;
+          return h;
+        }
+      }
+      dimActiveRowsBuf = ensureUint32Capacity(dimActiveRowsBuf, needed);
+      return null;
+    }
+
     function getActiveRows() {
       if (!filterStore.hasAnyActive()) {
         return null;
       }
       if (activeRowsDirty) {
-        activeRowsBuf = ensureUint32Capacity(activeRowsBuf, n);
-        var count = filterStore.extractActive(activeRowsBuf, null);
+        var h = ensureActiveRowsCap(n);
+        var count = filterStore.extractActive(activeRowsBuf, null, h);
         if (count < 0) {
           activeRowsLength = n;
           activeCountCached = n;
@@ -9744,16 +14381,16 @@ self.onmessage = async function(event) {
         activeCountDirty = false;
         activeRowsDirty = false;
       }
-      return { indices: activeRowsBuf, length: activeRowsLength };
+      return { handle: activeRowsHandle, indices: activeRowsBuf, length: activeRowsLength };
     }
 
     function getExcludedRows(ignoreSlot) {
       if (!filterStore.hasAnyActive()) {
-        return { indices: excludedRowsBuf, length: 0 };
+        return { handle: excludedRowsHandle, indices: excludedRowsBuf, length: 0 };
       }
-      excludedRowsBuf = ensureUint32Capacity(excludedRowsBuf, n);
-      var count = filterStore.extractExcluded(excludedRowsBuf, ignoreSlot || null);
-      return { indices: excludedRowsBuf, length: count };
+      var h = ensureExcludedRowsCap(n);
+      var count = filterStore.extractExcluded(excludedRowsBuf, ignoreSlot || null, h);
+      return { handle: h, indices: excludedRowsBuf, length: count };
     }
 
     function filteredCount() {
@@ -9808,12 +14445,12 @@ self.onmessage = async function(event) {
     }
 
     function collectZeroExceptRows(dimSlot) {
-      dimActiveRowsBuf = ensureUint32Capacity(dimActiveRowsBuf, n);
-      var count = filterStore.extractActive(dimActiveRowsBuf, dimSlot);
+      var h = ensureDimActiveRowsCap(n);
+      var count = filterStore.extractActive(dimActiveRowsBuf, dimSlot, h);
       if (count < 0) {
         return null;
       }
-      return { indices: dimActiveRowsBuf, length: count };
+      return { handle: h, indices: dimActiveRowsBuf, length: count };
     }
 
     function flushGroups(rawGroups, kpiGroup) {
@@ -9838,7 +14475,7 @@ self.onmessage = async function(event) {
         var falconKpi = (kpiInfo && !kpiInfo.unfiltered) ? kpiInfo : null;
         if (!brushFalcon && !brushBuildFailed && (falconTargets.length > 0 || falconKpi)) {
           var baseRows = filterStore.hasOtherActive(brushDimSlot) ? collectZeroExceptRows(brushDimSlot) : null;
-          brushFalcon = createFalconBrushCache(brushDimSource(), baseRows, n, falconTargets, falconKpi, getNumericColumn);
+          brushFalcon = createFalconBrushCache(brushDimSource(), baseRows, n, falconTargets, falconKpi, getNumericColumn, getActiveWasmEngine());
           if (!brushFalcon) {
             brushBuildFailed = true;
             brushActive = false;
@@ -9854,7 +14491,8 @@ self.onmessage = async function(event) {
             var anyRemaining = false;
             for (var rci = 0; rci < gLen; ++rci) {
               var rg = rawGroups[rci];
-              if (rg && typeof rg._coScanInfo === 'function' && rg._coScanInfo()) {
+              var rinfo = (rg && typeof rg._coScanInfo === 'function') ? rg._coScanInfo() : null;
+              if (rinfo && !rinfo.isSplitDense) {
                 anyRemaining = true;
                 break;
               }
@@ -9865,6 +14503,7 @@ self.onmessage = async function(event) {
       }
 
       var unfilteredByKey = Object.create(null);
+      var unfilteredStartByKey = Object.create(null);
       var unfilteredKeys = [];
       var filteredByKey = Object.create(null);
       var filteredKeys = [];
@@ -9874,17 +14513,19 @@ self.onmessage = async function(event) {
         var g = rawGroups[i];
         if (!g || typeof g._coScanInfo !== 'function') continue;
         info = g._coScanInfo();
-        if (!info) continue;
+        if (!info || info.isSplitDense) continue;
         if (info.unfiltered) {
           if (info.tryRestoreUnfiltered()) {
             info.commit(false);
             continue;
           }
-          key = info.coScanKey;
+          var incStart = info.incrementalStart > 0 ? info.incrementalStart : 0;
+          key = info.coScanKey + '|' + incStart;
           list = unfilteredByKey[key];
           if (!list) {
             list = [];
             unfilteredByKey[key] = list;
+            unfilteredStartByKey[key] = incStart;
             unfilteredKeys.push(key);
           }
           list.push(info);
@@ -9900,23 +14541,40 @@ self.onmessage = async function(event) {
         }
       }
 
+      var wasm = getActiveWasmEngine();
+
       for (i = 0; i < unfilteredKeys.length; ++i) {
         var uKey = unfilteredKeys[i];
+        var uStart = unfilteredStartByKey[uKey];
         list = unfilteredByKey[uKey];
         var matchKpiUnf = null;
-        if (kpiInfo && !kpiUsed && kpiInfo.unfiltered && kpiInfo.coScanKey === uKey) {
+        if (kpiInfo && !kpiUsed && kpiInfo.unfiltered) {
           if (kpiInfo.tryRestoreUnfiltered()) {
             kpiInfo.commit(false);
             kpiUsed = true;
           } else {
-            kpiInfo.prepareZero();
-            matchKpiUnf = kpiInfo;
-            kpiUsed = true;
+            var kpiStart = kpiInfo.incrementalStart > 0 ? kpiInfo.incrementalStart : 0;
+            if (kpiInfo.coScanKey + '|' + kpiStart === uKey) {
+              if (uStart > 0) {
+                kpiInfo.prepareIncremental();
+              } else {
+                kpiInfo.prepareZero();
+              }
+              matchKpiUnf = kpiInfo;
+              kpiUsed = true;
+            }
           }
         }
         if (list.length >= 2 || matchKpiUnf) {
-          for (var ui = 0; ui < list.length; ++ui) list[ui].prepareZero();
-          reduceMultiGroupsAll(list, matchKpiUnf ? matchKpiUnf.buffers : null, list[0].plan, getNumericColumn, n);
+          for (var ui = 0; ui < list.length; ++ui) {
+            if (uStart > 0) list[ui].prepareIncremental();
+            else list[ui].prepareZero();
+          }
+          if (uStart > 0) {
+            reduceMultiGroupsRange(list, matchKpiUnf ? matchKpiUnf.buffers : null, list[0].plan, getNumericColumn, uStart, n, wasm);
+          } else {
+            reduceMultiGroupsAll(list, matchKpiUnf ? matchKpiUnf.buffers : null, list[0].plan, getNumericColumn, n, wasm);
+          }
           for (var uc = 0; uc < list.length; ++uc) list[uc].commit(true);
           if (matchKpiUnf) matchKpiUnf.commit(true);
         }
@@ -9984,9 +14642,10 @@ self.onmessage = async function(event) {
               if (compList.length >= 2 || matchKpiComp) {
                 if (!excludedRows) excludedRows = getExcludedRows(null);
                 for (var ci = 0; ci < compList.length; ++ci) compList[ci].tryRestoreUnfiltered(true);
-                reduceMultiGroupsIndexed(compList, matchKpiComp ? matchKpiComp.buffers : null, plan, getNumericColumn, excludedRows.indices, excludedRows.length, -1);
+                reduceMultiGroupsIndexed(compList, matchKpiComp ? matchKpiComp.buffers : null, plan, getNumericColumn, excludedRows.handle ? excludedRows.handle.view : excludedRows.indices, excludedRows.length, -1, wasm, excludedRows.handle);
+                var liveExclIndices = excludedRows.handle ? excludedRows.handle.view : excludedRows.indices;
                 for (var cc = 0; cc < compList.length; ++cc) {
-                  compList[cc].cleanupComplement(excludedRows.indices, excludedRows.length);
+                  compList[cc].cleanupComplement(liveExclIndices, excludedRows.length);
                   compList[cc].commit(false);
                 }
                 if (matchKpiComp) matchKpiComp.commit(false);
@@ -10005,7 +14664,7 @@ self.onmessage = async function(event) {
               if (!activeRows) activeRows = getActiveRows();
               if (activeRows) {
                 for (var di = 0; di < directList.length; ++di) directList[di].prepareZero();
-                reduceMultiGroupsIndexed(directList, matchKpiDir ? matchKpiDir.buffers : null, plan, getNumericColumn, activeRows.indices, activeRows.length, 1);
+                reduceMultiGroupsIndexed(directList, matchKpiDir ? matchKpiDir.buffers : null, plan, getNumericColumn, activeRows.handle ? activeRows.handle.view : activeRows.indices, activeRows.length, 1, wasm, activeRows.handle);
                 for (var dc = 0; dc < directList.length; ++dc) directList[dc].commit(false);
                 if (matchKpiDir) matchKpiDir.commit(false);
               }
@@ -10047,39 +14706,81 @@ self.onmessage = async function(event) {
           if (directF64 && directF64.length >= n) {
             var nonFiniteFound = false;
             var extremeFound = false;
+            var fMin = directF64[0];
+            var fMax = fMin;
             for (var fi = 0; fi < n; ++fi) {
               var fv = directF64[fi];
               if (fv - fv !== 0) {
                 nonFiniteFound = true;
                 break;
               }
+              if (fv < fMin) fMin = fv;
+              else if (fv > fMax) fMax = fv;
               if (fv > 1e12 || fv < -1e12) extremeFound = true;
             }
             if (!nonFiniteFound) {
-              entry = { values: directF64, hasNaN: false, hasExtreme: extremeFound, length: n, shared: true };
+              entry = { values: directF64, hasNaN: false, hasExtreme: extremeFound, hasBounds: true, minVal: fMin, maxVal: fMax, length: n, shared: true };
               numericColumns[field] = entry;
               return entry;
             }
           }
         }
         var initCap = n < 64 ? 64 : n;
-        entry = { values: new Float64Array(initCap), hasNaN: false, hasExtreme: false, length: 0, shared: false };
+        var wasmNum = getActiveWasmEngine();
+        entry = { _wasmHandle: null, values: null, hasNaN: false, hasExtreme: false, hasBounds: false, minVal: Infinity, maxVal: -Infinity, length: 0, shared: false };
+        if (wasmNum) {
+          var initNumH = wasmNum.allocF64(initCap, function(v) { entry.values = v; });
+          if (initNumH) {
+            entry._wasmHandle = initNumH;
+            entry.values = initNumH.view;
+          }
+        }
+        if (!entry.values) {
+          entry.values = new Float64Array(initCap);
+        }
         numericColumns[field] = entry;
       }
       if (entry.length >= n) {
         return entry;
       }
 
+      entry.hasBounds = false;
       var values = entry.values;
       if (entry.shared || values.length < n) {
         var nextCap = values.length || 64;
         while (nextCap < n) nextCap <<= 1;
-        var nextValues = new Float64Array(nextCap);
-        if (entry.length > 0) {
-          nextValues.set(values.subarray(0, entry.length));
+        var wasmGrow = getActiveWasmEngine();
+        var grownDone = false;
+        if (wasmGrow) {
+          var onNumRef = function(v) { entry.values = v; };
+          var nextNumH;
+          if (entry._wasmHandle && entry._wasmHandle.alive) {
+            nextNumH = wasmGrow.reallocF64(entry._wasmHandle, nextCap, entry.length, onNumRef);
+          } else {
+            if (entry._wasmMirror) {
+              wasmGrow.freeHandle(entry._wasmMirror);
+              entry._wasmMirror = null;
+            }
+            nextNumH = wasmGrow.allocF64(nextCap, onNumRef);
+            if (nextNumH && entry.length > 0) {
+              nextNumH.view.set(values.subarray(0, entry.length));
+            }
+          }
+          if (nextNumH) {
+            entry._wasmHandle = nextNumH;
+            values = entry.values = nextNumH.view;
+            entry.shared = false;
+            grownDone = true;
+          }
         }
-        values = entry.values = nextValues;
-        entry.shared = false;
+        if (!grownDone) {
+          var nextValues = new Float64Array(nextCap);
+          if (entry.length > 0) {
+            nextValues.set(values.subarray(0, entry.length));
+          }
+          values = entry.values = nextValues;
+          entry.shared = false;
+        }
       }
 
       var cursor = entry.length;
@@ -10308,14 +15009,26 @@ self.onmessage = async function(event) {
       var entry = splitColumns[field];
       if (!entry) {
         var initCap = n < 64 ? 64 : n;
+        var wasmSplit = getActiveWasmEngine();
         entry = {
-          codes: new Uint32Array(initCap),
+          _wasmHandle: null,
+          codes: null,
           codeToKey: [],
           dimCodeToSplit: null,
           dimState: null,
           length: 0,
           valueToCode: new Map()
         };
+        if (wasmSplit) {
+          var spH = wasmSplit.allocU32(initCap, function(v) { entry.codes = v; });
+          if (spH) {
+            entry._wasmHandle = spH;
+            entry.codes = spH.view;
+          }
+        }
+        if (!entry.codes) {
+          entry.codes = new Uint32Array(initCap);
+        }
         splitColumns[field] = entry;
       }
       if (entry.length >= n) {
@@ -10326,11 +15039,32 @@ self.onmessage = async function(event) {
       if (codes.length < n) {
         var nextCap = codes.length || 64;
         while (nextCap < n) nextCap <<= 1;
-        var nextCodes = new Uint32Array(nextCap);
-        if (entry.length > 0) {
-          nextCodes.set(codes.subarray(0, entry.length));
+        var wasmSpGrow = getActiveWasmEngine();
+        var spGrown = false;
+        if (wasmSpGrow) {
+          var onSpRef = function(v) { entry.codes = v; };
+          var nextSpH;
+          if (entry._wasmHandle && entry._wasmHandle.alive) {
+            nextSpH = wasmSpGrow.reallocU32(entry._wasmHandle, nextCap, entry.length, onSpRef);
+          } else {
+            nextSpH = wasmSpGrow.allocU32(nextCap, onSpRef);
+            if (nextSpH && entry.length > 0) {
+              nextSpH.view.set(codes.subarray(0, entry.length));
+            }
+          }
+          if (nextSpH) {
+            entry._wasmHandle = nextSpH;
+            codes = entry.codes = nextSpH.view;
+            spGrown = true;
+          }
         }
-        codes = entry.codes = nextCodes;
+        if (!spGrown) {
+          var nextCodes = new Uint32Array(nextCap);
+          if (entry.length > 0) {
+            nextCodes.set(codes.subarray(0, entry.length));
+          }
+          codes = entry.codes = nextCodes;
+        }
       }
 
       var cursor = entry.length;
@@ -10995,6 +15729,18 @@ self.onmessage = async function(event) {
         columnarBatches = [];
       }
 
+      var wasmCleanup = getExistingWasmEngine();
+      if (wasmCleanup) {
+        var rk;
+        for (rk in numericColumns) {
+          if (numericColumns[rk]._wasmHandle) wasmCleanup.freeHandle(numericColumns[rk]._wasmHandle);
+          if (numericColumns[rk]._wasmMirror) wasmCleanup.freeHandle(numericColumns[rk]._wasmMirror);
+        }
+        for (rk in splitColumns) {
+          if (splitColumns[rk]._wasmHandle) wasmCleanup.freeHandle(splitColumns[rk]._wasmHandle);
+          if (splitColumns[rk]._wasmMirror) wasmCleanup.freeHandle(splitColumns[rk]._wasmMirror);
+        }
+      }
       numericColumns = Object.create(null);
       splitColumns = Object.create(null);
       activeRowsDirty = true;
@@ -11060,7 +15806,6 @@ self.onmessage = async function(event) {
           index, // maps sorted value index -> record index (in data)
           newValues, // temporary array storing newly-added values
           newIndex, // temporary array storing newly-added index
-          lastAppendedCodes, // temporary: appended codes from lazy preAdd
           iterablesIndexCount,
           iterablesIndexFilterStatus,
           iterablesEmptyRows = [],
@@ -11181,15 +15926,226 @@ self.onmessage = async function(event) {
       // When in doubt, materialize. The materialized path is always correct.
       // ==========================================================================
 
+      function tryEncodeNumericTypedArrayFast(source, length, codes, codeToValue, valueToCode) {
+        var min = source[0], max = min, i, v;
+        for (i = 0; i < length; ++i) {
+          v = source[i];
+          if (v - v !== 0) return null; // NaN or +/-Infinity -> use general Map path
+          if (v < min) min = v;
+          else if (v > max) max = v;
+        }
+
+        var range = max - min;
+        var step = 0;
+        if (range === 0) {
+          step = 1;
+        } else if (range <= 65536 && Math.floor(range) === range) {
+          step = 1;
+        } else if (range <= 65536 * 86400000 && Math.round(range / 86400000) * 86400000 === range) {
+          step = 86400000;
+        } else if (range <= 65536 * 3600000 && Math.round(range / 3600000) * 3600000 === range) {
+          step = 3600000;
+        } else if (range <= 65536 * 60000 && Math.round(range / 60000) * 60000 === range) {
+          step = 60000;
+        }
+
+        var c, codeCounts;
+        if (step > 0) {
+          var span = Math.round(range / step);
+          if (span >= 0 && span <= 65536) {
+            var invStep = 1 / step;
+            var lut = new Uint32Array(span + 1);
+            var countCap = span + 2;
+            if (countCap < 64) countCap = 64;
+            codeCounts = new Uint32Array(countCap);
+            var aligned = true;
+            var nextCode = 1;
+            for (i = 0; i < length; ++i) {
+              v = source[i];
+              var diff = v - min;
+              var idx = step === 1 ? (diff | 0) : Math.round(diff * invStep);
+              if (idx < 0 || idx > span || min + idx * step !== v) {
+                aligned = false;
+                break;
+              }
+              c = lut[idx];
+              if (c === 0) {
+                c = nextCode++;
+                lut[idx] = c;
+                var normV = v === 0 ? 0 : v;
+                codeToValue.push(normV);
+                valueToCode.set(normV, c);
+              }
+              codes[i] = c;
+              ++codeCounts[c];
+            }
+            if (aligned) {
+              return codeCounts;
+            }
+            codeToValue.length = 1;
+            valueToCode.clear();
+          }
+        }
+
+        // General finite numeric open-addressing hash table (handles up to 32,768 unique floats without Map boxing)
+        var cap = 1024;
+        var mask = cap - 1;
+        var limit = cap >>> 1;
+        var hKeys = new Float64Array(cap);
+        hKeys.fill(NaN);
+        var hVals = new Uint32Array(cap);
+        codeCounts = new Uint32Array(64);
+        var next = 1;
+
+        for (i = 0; i < length; ++i) {
+          v = source[i];
+          if (v === 0) v = 0; // normalize -0 to +0 to match Map SameValueZero
+          _numHashF64[0] = v;
+          var h = (Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 0) & mask;
+          var found = 0;
+          while (true) {
+            var hk = hKeys[h];
+            if (hk === v) {
+              found = hVals[h];
+              break;
+            }
+            if (hk !== hk) {
+              if (next > limit) {
+                if (cap >= 65536) {
+                  codeToValue.length = 1;
+                  valueToCode.clear();
+                  return null; // > 32,768 unique floats -> fall back to JS Map
+                }
+                var newCap = cap << 1;
+                var newMask = newCap - 1;
+                var newKeys = new Float64Array(newCap);
+                newKeys.fill(NaN);
+                var newVals = new Uint32Array(newCap);
+                for (var r = 0; r < cap; ++r) {
+                  var rk = hKeys[r];
+                  if (rk === rk) {
+                    _numHashF64[0] = rk;
+                    var rh = (Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 0) & newMask;
+                    while (newKeys[rh] === newKeys[rh]) rh = (rh + 1) & newMask;
+                    newKeys[rh] = rk;
+                    newVals[rh] = hVals[r];
+                  }
+                }
+                cap = newCap;
+                mask = newMask;
+                limit = cap >>> 1;
+                hKeys = newKeys;
+                hVals = newVals;
+                _numHashF64[0] = v;
+                h = (Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 0) & mask;
+                while (hKeys[h] === hKeys[h]) h = (h + 1) & mask;
+              }
+              found = next++;
+              hKeys[h] = v;
+              hVals[h] = found;
+              codeToValue.push(v);
+              valueToCode.set(v, found);
+              if (found >= codeCounts.length) {
+                var nextCCap = codeCounts.length << 1;
+                while (nextCCap <= found) nextCCap <<= 1;
+                var nextC = new Uint32Array(nextCCap);
+                nextC.set(codeCounts);
+                codeCounts = nextC;
+              }
+              break;
+            }
+            h = (h + 1) & mask;
+          }
+          codes[i] = found;
+          ++codeCounts[found];
+        }
+        return codeCounts;
+      }
+
+      function allocLazyCodes(capacity) {
+        var wasm = getActiveWasmEngine();
+        if (wasm) {
+          var h = wasm.allocU32(capacity, null);
+          if (h) return { codes: h.view, handle: h };
+        }
+        return { codes: new Uint32Array(capacity), handle: null };
+      }
+
+      function bindLazyCodesHandle(state, handle) {
+        state._wasmHandle = handle;
+        if (handle) {
+          handle.onRefresh = function(v) { state.codes = v; };
+        }
+        return state;
+      }
+
+      function freeLazyCodesHandles(state) {
+        if (!state) return;
+        var wasm = getExistingWasmEngine();
+        if (wasm) {
+          if (state._wasmHandle) wasm.freeHandle(state._wasmHandle);
+          if (state._wasmMirror) wasm.freeHandle(state._wasmMirror);
+        }
+        state._wasmHandle = null;
+        state._wasmMirror = null;
+      }
+
+      function growLazyCodes(state, existingLength, newLength) {
+        var codes = state.codes;
+        if (newLength <= codes.length) return codes;
+        var nextCapacity = codes.length || 64;
+        while (nextCapacity < newLength) nextCapacity <<= 1;
+        var wasm = getActiveWasmEngine();
+        if (wasm) {
+          var onRef = function(v) { state.codes = v; };
+          var nextH;
+          if (state._wasmHandle && state._wasmHandle.alive) {
+            nextH = wasm.reallocU32(state._wasmHandle, nextCapacity, existingLength, onRef);
+          } else {
+            if (state._wasmMirror) {
+              wasm.freeHandle(state._wasmMirror);
+              state._wasmMirror = null;
+            }
+            nextH = wasm.allocU32(nextCapacity, onRef);
+            if (nextH && existingLength > 0) {
+              nextH.view.set(codes.subarray(0, existingLength));
+            }
+          }
+          if (nextH) {
+            state._wasmHandle = nextH;
+            state.codes = nextH.view;
+            return nextH.view;
+          }
+        }
+        var nextCodes = new Uint32Array(nextCapacity);
+        nextCodes.set(codes.subarray(0, existingLength));
+        state.codes = nextCodes;
+        return nextCodes;
+      }
+
+      function freeRawNumericHandles(state) {
+        if (!state) return;
+        var wasm = getExistingWasmEngine();
+        if (wasm) {
+          if (state._wasmHandle) wasm.freeHandle(state._wasmHandle);
+          if (state._wasmMirror) wasm.freeHandle(state._wasmMirror);
+        }
+        state._wasmHandle = null;
+        state._wasmMirror = null;
+      }
+
+      function getRawNumericValues() {
+        return rawNumericState.numCol ? rawNumericState.numCol.values : rawNumericState.values;
+      }
+
       function createLazyEncodedStateFromSource(source, accessor, offset, length) {
         if (!accessorPath || iterable) {
           return null;
         }
-        // Warm WASM runtime if enabled so runtimeInfo().active stays consistent.
-        runtimeController.canUseWasmScan();
 
         var codesCapacity = length < 64 ? 64 : length,
-            codes = new Uint32Array(codesCapacity),
+            alloc = allocLazyCodes(codesCapacity),
+            codes = alloc.codes,
             valueToCode = new Map(),
             codeToValue = [undefined],
             codeCounts = new Uint32Array(64),
@@ -11200,6 +16156,39 @@ self.onmessage = async function(event) {
             valueToEncode,
             code;
 
+        function failAlloc() {
+          if (alloc.handle) {
+            var w = getExistingWasmEngine();
+            if (w) w.freeHandle(alloc.handle);
+          }
+          return null;
+        }
+
+        if (source && offset === 0 && length >= 256 && ArrayBuffer.isView(source) && (isFloatTypedArray(source) || isGuaranteedFiniteTypedArray(source))) {
+          var fastNumCounts = tryEncodeNumericTypedArrayFast(source, length, codes, codeToValue, valueToCode);
+          if (fastNumCounts) {
+            var fastMarksCap = codeToValue.length < 64 ? 64 : codeToValue.length;
+            return bindLazyCodesHandle({
+              codeCounts: fastNumCounts,
+              codeRank: null,
+              codeRankVersion: -1,
+              codesLength: length,
+              codeToValue: codeToValue,
+              codes: codes,
+              dictVersion: 1,
+              hasActiveFilterMask: false,
+              hasUnorderable: false,
+              isPureNumeric: true,
+              isPureString: false,
+              lastSelectedCount: -1,
+              selectionMarkVersion: 1,
+              selectionMarks: new Uint32Array(fastMarksCap),
+              valueToCode: valueToCode,
+              version: 1
+            }, alloc.handle);
+          }
+        }
+
         if (source) {
           if (offset === 0) {
             for (i = 0; i < length; ++i) {
@@ -11207,7 +16196,7 @@ self.onmessage = async function(event) {
               code = valueToCode.get(valueToEncode);
               if (code === undefined) {
                 if (!isLazyEncodedValue(valueToEncode)) {
-                  return null;
+                  return failAlloc();
                 }
                 code = codeToValue.length;
                 valueToCode.set(valueToEncode, code);
@@ -11241,7 +16230,7 @@ self.onmessage = async function(event) {
               code = valueToCode.get(valueToEncode);
               if (code === undefined) {
                 if (!isLazyEncodedValue(valueToEncode)) {
-                  return null;
+                  return failAlloc();
                 }
                 code = codeToValue.length;
                 valueToCode.set(valueToEncode, code);
@@ -11276,7 +16265,7 @@ self.onmessage = async function(event) {
             code = valueToCode.get(valueToEncode);
             if (code === undefined) {
               if (!isLazyEncodedValue(valueToEncode)) {
-                return null;
+                return failAlloc();
               }
               code = codeToValue.length;
               valueToCode.set(valueToEncode, code);
@@ -11307,13 +16296,14 @@ self.onmessage = async function(event) {
         }
 
         var marksCap = codeToValue.length < 64 ? 64 : codeToValue.length;
-        return {
+        return bindLazyCodesHandle({
           codeCounts: codeCounts,
           codeRank: null,
           codeRankVersion: -1,
           codesLength: length,
           codeToValue: codeToValue,
           codes: codes,
+          dictVersion: 1,
           hasActiveFilterMask: false,
           hasUnorderable: hasUnorderable,
           isPureNumeric: isPureNumeric,
@@ -11323,17 +16313,17 @@ self.onmessage = async function(event) {
           selectionMarks: new Uint32Array(marksCap),
           valueToCode: valueToCode,
           version: 1
-        };
+        }, alloc.handle);
       }
 
       function createLazyEncodedStateFromArrowDict(chunks, startOffset, length) {
         if (!accessorPath || iterable) {
           return null;
         }
-        runtimeController.canUseWasmScan();
 
         var codesCapacity = length < 64 ? 64 : length,
-            codes = new Uint32Array(codesCapacity),
+            alloc = allocLazyCodes(codesCapacity),
+            codes = alloc.codes,
             valueToCode = new Map(),
             codeToValue = [undefined],
             codeCounts = new Uint32Array(64),
@@ -11349,6 +16339,14 @@ self.onmessage = async function(event) {
             dIdx,
             code,
             val;
+
+        function failDictAlloc() {
+          if (alloc.handle) {
+            var w = getExistingWasmEngine();
+            if (w) w.freeHandle(alloc.handle);
+          }
+          return null;
+        }
 
         for (c = 0; c < chunks.length && outIdx < length; ++c) {
           var chunk = chunks[c];
@@ -11371,11 +16369,11 @@ self.onmessage = async function(event) {
               dIdx = indices[j];
               code = dictToCode[dIdx];
               if (!(code >= 0)) {
-                if (dIdx < 0 || dIdx >= dictLen) return null;
+                if (dIdx < 0 || dIdx >= dictLen) return failDictAlloc();
                 val = dict.get(dIdx);
                 code = valueToCode.get(val);
                 if (code === undefined) {
-                  if (!isLazyEncodedValue(val)) return null;
+                  if (!isLazyEncodedValue(val)) return failDictAlloc();
                   code = codeToValue.length;
                   valueToCode.set(val, code);
                   codeToValue.push(val);
@@ -11434,11 +16432,11 @@ self.onmessage = async function(event) {
                 dIdx = indices[j];
                 code = dictToCode[dIdx];
                 if (!(code >= 0)) {
-                  if (dIdx < 0 || dIdx >= dictLen) return null;
+                  if (dIdx < 0 || dIdx >= dictLen) return failDictAlloc();
                   val = dict.get(dIdx);
                   code = valueToCode.get(val);
                   if (code === undefined) {
-                    if (!isLazyEncodedValue(val)) return null;
+                    if (!isLazyEncodedValue(val)) return failDictAlloc();
                     code = codeToValue.length;
                     valueToCode.set(val, code);
                     codeToValue.push(val);
@@ -11473,17 +16471,18 @@ self.onmessage = async function(event) {
         }
 
         if (outIdx !== length) {
-          return null;
+          return failDictAlloc();
         }
 
         var marksCap = codeToValue.length < 64 ? 64 : codeToValue.length;
-        return {
+        return bindLazyCodesHandle({
           codeCounts: codeCounts,
           codeRank: null,
           codeRankVersion: -1,
           codesLength: length,
           codeToValue: codeToValue,
           codes: codes,
+          dictVersion: 1,
           hasActiveFilterMask: false,
           hasUnorderable: hasUnorderable,
           isPureNumeric: isPureNumeric,
@@ -11493,7 +16492,7 @@ self.onmessage = async function(event) {
           selectionMarks: new Uint32Array(marksCap),
           valueToCode: valueToCode,
           version: 1
-        };
+        }, alloc.handle);
       }
 
       function ensureLazySelectionMarksSize(size) {
@@ -11508,12 +16507,6 @@ self.onmessage = async function(event) {
         lazyEncodedState.selectionMarks = nextMarks;
       }
 
-      function getLazyCodes() {
-        return lazyEncodedState.codes.length === lazyEncodedState.codesLength
-          ? lazyEncodedState.codes
-          : lazyEncodedState.codes.subarray(0, lazyEncodedState.codesLength);
-      }
-
       function growLazyCodeCounts(codeCounts, minLength) {
         var nextCap = codeCounts.length || 64;
         while (nextCap < minLength) nextCap <<= 1;
@@ -11525,7 +16518,7 @@ self.onmessage = async function(event) {
 
       function appendLazyEncodedValuesFromSource(source, accessor, offset, length) {
         if (!lazyEncodedState) {
-          return null;
+          return false;
         }
 
         var existingLength = lazyEncodedState.codesLength,
@@ -11534,21 +16527,16 @@ self.onmessage = async function(event) {
             codeCounts = lazyEncodedState.codeCounts,
             valueToCode = lazyEncodedState.valueToCode,
             codeToValue = lazyEncodedState.codeToValue,
-            appendedCodes = new Uint32Array(length),
             hasUnorderable = lazyEncodedState.hasUnorderable,
             isPureNumeric = lazyEncodedState.isPureNumeric,
             isPureString = lazyEncodedState.isPureString,
+            dictChanged = false,
             i,
             valueToEncode,
             code;
 
         if (newLength > codes.length) {
-          var nextCapacity = codes.length || 64;
-          while (nextCapacity < newLength) nextCapacity <<= 1;
-          var nextCodes = new Uint32Array(nextCapacity);
-          nextCodes.set(codes.subarray(0, existingLength));
-          codes = nextCodes;
-          lazyEncodedState.codes = codes;
+          codes = growLazyCodes(lazyEncodedState, existingLength, newLength);
         }
 
         if (source) {
@@ -11558,7 +16546,7 @@ self.onmessage = async function(event) {
               code = valueToCode.get(valueToEncode);
               if (code === undefined) {
                 if (!isLazyEncodedValue(valueToEncode)) {
-                  return null;
+                  return false;
                 }
                 code = codeToValue.length;
                 valueToCode.set(valueToEncode, code);
@@ -11577,9 +16565,10 @@ self.onmessage = async function(event) {
                 }
                 if (code >= codeCounts.length) {
                   codeCounts = growLazyCodeCounts(codeCounts, code + 1);
+                  lazyEncodedState.codeCounts = codeCounts;
                 }
               }
-              appendedCodes[i] = code;
+              if (codeCounts[code] === 0) dictChanged = true;
               codes[existingLength + i] = code;
               ++codeCounts[code];
             }
@@ -11589,7 +16578,7 @@ self.onmessage = async function(event) {
               code = valueToCode.get(valueToEncode);
               if (code === undefined) {
                 if (!isLazyEncodedValue(valueToEncode)) {
-                  return null;
+                  return false;
                 }
                 code = codeToValue.length;
                 valueToCode.set(valueToEncode, code);
@@ -11608,9 +16597,10 @@ self.onmessage = async function(event) {
                 }
                 if (code >= codeCounts.length) {
                   codeCounts = growLazyCodeCounts(codeCounts, code + 1);
+                  lazyEncodedState.codeCounts = codeCounts;
                 }
               }
-              appendedCodes[i] = code;
+              if (codeCounts[code] === 0) dictChanged = true;
               codes[existingLength + i] = code;
               ++codeCounts[code];
             }
@@ -11621,7 +16611,7 @@ self.onmessage = async function(event) {
             code = valueToCode.get(valueToEncode);
             if (code === undefined) {
               if (!isLazyEncodedValue(valueToEncode)) {
-                return null;
+                return false;
               }
               code = codeToValue.length;
               valueToCode.set(valueToEncode, code);
@@ -11640,9 +16630,10 @@ self.onmessage = async function(event) {
               }
               if (code >= codeCounts.length) {
                 codeCounts = growLazyCodeCounts(codeCounts, code + 1);
+                lazyEncodedState.codeCounts = codeCounts;
               }
             }
-            appendedCodes[i] = code;
+            if (codeCounts[code] === 0) dictChanged = true;
             codes[existingLength + i] = code;
             ++codeCounts[code];
           }
@@ -11653,14 +16644,17 @@ self.onmessage = async function(event) {
         lazyEncodedState.isPureString = isPureString;
         lazyEncodedState.codesLength = newLength;
         lazyEncodedState.version += 1;
-        lazyEncodedState.codeRank = null;
+        if (dictChanged) {
+          lazyEncodedState.dictVersion += 1;
+          lazyEncodedState.codeRank = null;
+        }
         ensureLazySelectionMarksSize(codeToValue.length);
-        return appendedCodes;
+        return true;
       }
 
       function appendLazyEncodedValuesFromArrowDict(chunks, startOffset, length) {
         if (!lazyEncodedState) {
-          return null;
+          return false;
         }
 
         var existingLength = lazyEncodedState.codesLength,
@@ -11669,10 +16663,10 @@ self.onmessage = async function(event) {
             codeCounts = lazyEncodedState.codeCounts,
             valueToCode = lazyEncodedState.valueToCode,
             codeToValue = lazyEncodedState.codeToValue,
-            appendedCodes = new Uint32Array(length),
             hasUnorderable = lazyEncodedState.hasUnorderable,
             isPureNumeric = lazyEncodedState.isPureNumeric,
             isPureString = lazyEncodedState.isPureString,
+            dictChanged = false,
             localEnd = startOffset + length,
             chunkStart = 0,
             outIdx = 0,
@@ -11684,12 +16678,7 @@ self.onmessage = async function(event) {
             val;
 
         if (newLength > codes.length) {
-          var nextCapacity = codes.length || 64;
-          while (nextCapacity < newLength) nextCapacity <<= 1;
-          var nextCodes = new Uint32Array(nextCapacity);
-          nextCodes.set(codes.subarray(0, existingLength));
-          codes = nextCodes;
-          lazyEncodedState.codes = codes;
+          codes = growLazyCodes(lazyEncodedState, existingLength, newLength);
         }
 
         for (c = 0; c < chunks.length && outIdx < length; ++c) {
@@ -11713,11 +16702,11 @@ self.onmessage = async function(event) {
               dIdx = indices[j];
               code = dictToCode[dIdx];
               if (!(code >= 0)) {
-                if (dIdx < 0 || dIdx >= dictLen) return null;
+                if (dIdx < 0 || dIdx >= dictLen) return false;
                 val = dict.get(dIdx);
                 code = valueToCode.get(val);
                 if (code === undefined) {
-                  if (!isLazyEncodedValue(val)) return null;
+                  if (!isLazyEncodedValue(val)) return false;
                   code = codeToValue.length;
                   valueToCode.set(val, code);
                   codeToValue.push(val);
@@ -11735,11 +16724,12 @@ self.onmessage = async function(event) {
                   }
                   if (code >= codeCounts.length) {
                     codeCounts = growLazyCodeCounts(codeCounts, code + 1);
+                    lazyEncodedState.codeCounts = codeCounts;
                   }
                 }
                 dictToCode[dIdx] = code;
               }
-              appendedCodes[outIdx] = code;
+              if (codeCounts[code] === 0) dictChanged = true;
               codes[existingLength + outIdx] = code;
               ++outIdx;
               ++codeCounts[code];
@@ -11760,11 +16750,12 @@ self.onmessage = async function(event) {
                     isPureString = false;
                     if (code >= codeCounts.length) {
                       codeCounts = growLazyCodeCounts(codeCounts, code + 1);
+                      lazyEncodedState.codeCounts = codeCounts;
                     }
                   }
                   nullCode = code;
                 }
-                appendedCodes[outIdx] = nullCode;
+                if (codeCounts[nullCode] === 0) dictChanged = true;
                 codes[existingLength + outIdx] = nullCode;
                 ++outIdx;
                 ++codeCounts[nullCode];
@@ -11772,11 +16763,11 @@ self.onmessage = async function(event) {
                 dIdx = indices[j];
                 code = dictToCode[dIdx];
                 if (!(code >= 0)) {
-                  if (dIdx < 0 || dIdx >= dictLen) return null;
+                  if (dIdx < 0 || dIdx >= dictLen) return false;
                   val = dict.get(dIdx);
                   code = valueToCode.get(val);
                   if (code === undefined) {
-                    if (!isLazyEncodedValue(val)) return null;
+                    if (!isLazyEncodedValue(val)) return false;
                     code = codeToValue.length;
                     valueToCode.set(val, code);
                     codeToValue.push(val);
@@ -11794,11 +16785,12 @@ self.onmessage = async function(event) {
                     }
                     if (code >= codeCounts.length) {
                       codeCounts = growLazyCodeCounts(codeCounts, code + 1);
+                      lazyEncodedState.codeCounts = codeCounts;
                     }
                   }
                   dictToCode[dIdx] = code;
                 }
-                appendedCodes[outIdx] = code;
+                if (codeCounts[code] === 0) dictChanged = true;
                 codes[existingLength + outIdx] = code;
                 ++outIdx;
                 ++codeCounts[code];
@@ -11809,7 +16801,7 @@ self.onmessage = async function(event) {
         }
 
         if (outIdx !== length) {
-          return null;
+          return false;
         }
 
         lazyEncodedState.hasUnorderable = hasUnorderable;
@@ -11817,9 +16809,12 @@ self.onmessage = async function(event) {
         lazyEncodedState.isPureString = isPureString;
         lazyEncodedState.codesLength = newLength;
         lazyEncodedState.version += 1;
-        lazyEncodedState.codeRank = null;
+        if (dictChanged) {
+          lazyEncodedState.dictVersion += 1;
+          lazyEncodedState.codeRank = null;
+        }
         ensureLazySelectionMarksSize(codeToValue.length);
-        return appendedCodes;
+        return true;
       }
 
       function buildCodeCounts(codes, length, size) {
@@ -11975,7 +16970,7 @@ self.onmessage = async function(event) {
         var argB = markVersion;
 
         if (!needDeltas) {
-          filterStore.writePredicateNoDelta(dimSlot, writeMode, codes, argA, argB);
+          filterStore.writePredicateNoDelta(dimSlot, writeMode, codes, argA, argB, lazyEncodedState);
           notifyFilterListeners(dimSlot, EMPTY_ARRAY, EMPTY_ARRAY, useForceReset);
           return dimension;
         }
@@ -12137,7 +17132,8 @@ self.onmessage = async function(event) {
         }
 
         var nextCodesCapacity = nextLength < 64 ? 64 : nextLength;
-        nextCodes = new Uint32Array(nextCodesCapacity);
+        var compactAlloc = allocLazyCodes(nextCodesCapacity);
+        nextCodes = compactAlloc.codes;
 
         var existingCodes = lazyEncodedState.codes;
         for (i = 0, rowIndex = 0; i < reIndex.length; ++i) {
@@ -12177,7 +17173,9 @@ self.onmessage = async function(event) {
           }
         }
 
+        freeLazyCodesHandles(lazyEncodedState);
         lazyEncodedState.codes = nextCodes;
+        bindLazyCodesHandle(lazyEncodedState, compactAlloc.handle);
         lazyEncodedState.codesLength = nextLength;
         lazyEncodedState.codeCounts = codeCounts;
         lazyEncodedState.hasActiveFilterMask = hasActiveMask;
@@ -12186,13 +17184,14 @@ self.onmessage = async function(event) {
         lazyEncodedState.isPureString = isPureString;
         lazyEncodedState.lastSelectedCount = -1;
         lazyEncodedState.version += 1;
+        lazyEncodedState.dictVersion += 1;
         lazyEncodedState.codeRank = null;
         lo0 = 0;
         hi0 = 0;
       }
 
       function getLazyCodeRank() {
-        if (lazyEncodedState.codeRank && lazyEncodedState.codeRankVersion === lazyEncodedState.version) {
+        if (lazyEncodedState.codeRank && lazyEncodedState.codeRankVersion === lazyEncodedState.dictVersion) {
           return lazyEncodedState.codeRank;
         }
         var codeToValue = lazyEncodedState.codeToValue,
@@ -12231,7 +17230,7 @@ self.onmessage = async function(event) {
           rankArr[activeCodes[i]] = currentRank;
         }
         lazyEncodedState.codeRank = rankArr;
-        lazyEncodedState.codeRankVersion = lazyEncodedState.version;
+        lazyEncodedState.codeRankVersion = lazyEncodedState.dictVersion;
         return rankArr;
       }
 
@@ -12244,10 +17243,17 @@ self.onmessage = async function(event) {
           invalidateBrushState();
         }
         var len = existingLength === undefined ? n : existingLength;
-        var rawValues = rawNumericState.values;
-        var hadMask = rawNumericState.hasActiveFilterMask;
+        var oldRawState = rawNumericState;
+        var hadMask = oldRawState.hasActiveFilterMask;
+        var rawValues = getRawNumericValues();
         rawNumericState = null;
+        // Copy values to JS if rawValues lives in WASM memory before allocLazyCodes can grow memory!
+        var wasmChk = getExistingWasmEngine();
+        if (wasmChk && wasmChk.isInArena(rawValues)) {
+          rawValues = rawValues.slice(0, len);
+        }
         lazyEncodedState = createLazyEncodedStateFromSource(rawValues, null, 0, len);
+        freeRawNumericHandles(oldRawState);
         if (lazyEncodedState) {
           lazyEncodedState.hasActiveFilterMask = hadMask;
           if (filterValuePresent && filterMode === 'bounds' && Array.isArray(filterValue)) {
@@ -12306,7 +17312,7 @@ self.onmessage = async function(event) {
           return applyRawNumericClearFilter();
         }
         var hadMask = rawNumericState.hasActiveFilterMask,
-            vals = rawNumericState.values,
+            vals = getRawNumericValues(),
             otherMode = (transientFilterDepth === 0 && batchedFilterDepth === 0 && filterListeners.length > 0)
               ? inspectOtherFilterListeners(dimSlot)
               : 0,
@@ -12317,7 +17323,7 @@ self.onmessage = async function(event) {
             maskedCount;
 
         if (!needDeltas) {
-          matchedCount = filterStore.writePredicateNoDelta(dimSlot, writeMode, vals, argA, argB);
+          matchedCount = filterStore.writePredicateNoDelta(dimSlot, writeMode, vals, argA, argB, rawNumericState.numCol || rawNumericState);
           maskedCount = n - matchedCount;
           if (maskedCount === 0) {
             filterStore.deactivate(dimSlot);
@@ -12379,7 +17385,7 @@ self.onmessage = async function(event) {
         if (!filterValuePresent || filterMode === 'all' || !length) {
           return;
         }
-        var vals = rawNumericState.values,
+        var vals = getRawNumericValues(),
             endRow = startRow + length,
             maskedAny = false,
             i,
@@ -12428,7 +17434,7 @@ self.onmessage = async function(event) {
           return;
         }
 
-        var lazyCodes = getLazyCodes(),
+        var lazyCodes = lazyEncodedState.codes.subarray(0, lazyEncodedState.codesLength),
             materializedValues = new Array(lazyCodes.length),
             bounds,
             i,
@@ -12461,6 +17467,7 @@ self.onmessage = async function(event) {
           }
         }
 
+        freeLazyCodesHandles(lazyEncodedState);
         lazyEncodedState = null;
       }
 
@@ -12705,7 +17712,6 @@ self.onmessage = async function(event) {
 
       if (isStringField && !iterable && (columnarBatches.length > 0 || n === 0)) {
         deferredInit = true;
-        runtimeController.canUseWasmScan();
       } else {
         preAdd(data, 0, n);
         postAdd(data, 0, n);
@@ -12751,16 +17757,18 @@ self.onmessage = async function(event) {
             if (n1 > 0 && isPureNumericColumnSource(accessorPath)) {
               var initNumCol = getNumericColumn(accessorPath);
               if (!initNumCol.hasNaN) {
-                runtimeController.canUseWasmScan();
                 rawNumericState = {
+                  boundsVersion: initNumCol.hasBounds ? 1 : -1,
+                  cachedMax: initNumCol.hasBounds ? initNumCol.maxVal : -Infinity,
+                  cachedMin: initNumCol.hasBounds ? initNumCol.minVal : Infinity,
                   field: accessorPath,
                   hasActiveFilterMask: false,
                   lastMaskedCount: -1,
+                  numCol: initNumCol,
                   values: initNumCol.values,
                   version: 1
                 };
                 applyRawNumericFilterToRange(0, n1);
-                lastAppendedCodes = null;
                 lo0 = 0;
                 hi0 = 0;
                 return;
@@ -12775,7 +17783,6 @@ self.onmessage = async function(event) {
               : createLazyEncodedStateFromSource(ensureSourceValues(), null, 0, n1);
             if (lazyEncodedState) {
               applyLazyFilterToRange(0, n1);
-              lastAppendedCodes = getLazyCodes();
               lo0 = 0;
               hi0 = 0;
               return;
@@ -12784,10 +17791,11 @@ self.onmessage = async function(event) {
             if (isPureNumericColumnSource(accessorPath)) {
               var nextNumCol = getNumericColumn(accessorPath);
               if (!nextNumCol.hasNaN) {
+                freeRawNumericHandles(rawNumericState);
+                rawNumericState.numCol = nextNumCol;
                 rawNumericState.values = nextNumCol.values;
                 rawNumericState.version += 1;
                 applyRawNumericFilterToRange(n0, n1);
-                lastAppendedCodes = null;
                 lo0 = 0;
                 hi0 = 0;
                 return;
@@ -12795,16 +17803,15 @@ self.onmessage = async function(event) {
             }
             upgradeRawNumericToLazy(n0);
             if (lazyEncodedState) {
-              var upgradedAppendedCodes = columnAccessorSegment
+              var upgradedAppendedOk = columnAccessorSegment
                 ? (columnAccessorSegment.arrowDictChunks
                   ? appendLazyEncodedValuesFromArrowDict(columnAccessorSegment.arrowDictChunks, columnAccessorSegment.offset, n1)
                   : (columnAccessorSegment.arrowUtf8Chunks
                     ? appendLazyEncodedValuesFromSource(extractArrowUtf8Range(columnAccessorSegment.arrowUtf8Chunks, columnAccessorSegment.offset, n1), null, 0, n1)
                     : appendLazyEncodedValuesFromSource(columnAccessorSegment.column, columnAccessorSegment.accessor, columnAccessorSegment.offset, n1)))
                 : appendLazyEncodedValuesFromSource(ensureSourceValues(), null, 0, n1);
-              if (upgradedAppendedCodes) {
+              if (upgradedAppendedOk) {
                 applyLazyFilterToRange(n0, n1);
-                lastAppendedCodes = upgradedAppendedCodes;
                 lo0 = 0;
                 hi0 = 0;
                 return;
@@ -12831,12 +17838,17 @@ self.onmessage = async function(event) {
                 var promotedNumCol = getNumericColumn(accessorPath);
                 if (!promotedNumCol.hasNaN) {
                   rawNumericState = {
+                    boundsVersion: promotedNumCol.hasBounds ? 1 : -1,
+                    cachedMax: promotedNumCol.hasBounds ? promotedNumCol.maxVal : -Infinity,
+                    cachedMin: promotedNumCol.hasBounds ? promotedNumCol.minVal : Infinity,
                     field: accessorPath,
                     hasActiveFilterMask: false,
                     lastMaskedCount: -1,
+                    numCol: promotedNumCol,
                     values: promotedNumCol.values,
                     version: 1
                   };
+                  freeLazyCodesHandles(lazyEncodedState);
                   lazyEncodedState = null;
                   lazyFilterTargetCodes = null;
                   lazyFilterTargetCodesVersion = 0;
@@ -12846,23 +17858,21 @@ self.onmessage = async function(event) {
                     }
                   }
                   applyRawNumericFilterToRange(0, n1);
-                  lastAppendedCodes = null;
                   lo0 = 0;
                   hi0 = 0;
                   return;
                 }
               }
             }
-            var appendedCodes = columnAccessorSegment
+            var appendedOk = columnAccessorSegment
               ? (columnAccessorSegment.arrowDictChunks
                 ? appendLazyEncodedValuesFromArrowDict(columnAccessorSegment.arrowDictChunks, columnAccessorSegment.offset, n1)
                 : (columnAccessorSegment.arrowUtf8Chunks
                   ? appendLazyEncodedValuesFromSource(extractArrowUtf8Range(columnAccessorSegment.arrowUtf8Chunks, columnAccessorSegment.offset, n1), null, 0, n1)
                   : appendLazyEncodedValuesFromSource(columnAccessorSegment.column, columnAccessorSegment.accessor, columnAccessorSegment.offset, n1)))
               : appendLazyEncodedValuesFromSource(ensureSourceValues(), null, 0, n1);
-            if (appendedCodes) {
+            if (appendedOk) {
               applyLazyFilterToRange(n0, n1);
-              lastAppendedCodes = appendedCodes;
               lo0 = 0;
               hi0 = 0;
               return;
@@ -13058,9 +18068,8 @@ self.onmessage = async function(event) {
       // When all filters have updated, notify index listeners of the new values.
       function postAdd(newData, n0, n1) {
         if (deferredInit) return;
-        indexListeners.forEach(function(l) { l(newValues, newIndex, n0, n1, lastAppendedCodes); });
+        indexListeners.forEach(function(l) { l(newValues, newIndex, n0, n1); });
         newValues = newIndex = null;
-        lastAppendedCodes = null;
       }
 
       function removeData(reIndex) {
@@ -13074,7 +18083,7 @@ self.onmessage = async function(event) {
             if (reIndex[ri] !== REMOVED_INDEX) ++rLen;
           }
           var nextRawVals = new Float64Array(rLen < 64 ? 64 : rLen);
-          var oldRawVals = rawNumericState.values;
+          var oldRawVals = getRawNumericValues();
           for (ri = 0, rj = 0; ri < reIndex.length; ++ri) {
             if (reIndex[ri] === REMOVED_INDEX) continue;
             nextRawVals[rj++] = oldRawVals[ri];
@@ -13083,6 +18092,8 @@ self.onmessage = async function(event) {
           if (!rawHasMask && dimSlot.active) {
             filterStore.deactivate(dimSlot);
           }
+          freeRawNumericHandles(rawNumericState);
+          rawNumericState.numCol = null;
           rawNumericState.values = nextRawVals;
           rawNumericState.hasActiveFilterMask = rawHasMask;
           rawNumericState.lastMaskedCount = -1;
@@ -13225,9 +18236,9 @@ self.onmessage = async function(event) {
 
       function materializeRawBrushBitset() {
         if (!rawNumericState || values) return;
-        var vals = rawNumericState.values;
+        var vals = getRawNumericValues();
         var writeMode = brushQueryKind === 'exact' ? 3 : 4;
-        var matched = filterStore.writePredicateNoDelta(dimSlot, writeMode, vals, brushLo, brushHi);
+        var matched = filterStore.writePredicateNoDelta(dimSlot, writeMode, vals, brushLo, brushHi, rawNumericState.numCol || rawNumericState);
         if (matched === n) {
           filterStore.deactivate(dimSlot);
           rawNumericState.hasActiveFilterMask = false;
@@ -13244,7 +18255,7 @@ self.onmessage = async function(event) {
           ? encodeLazyFilterValues([brushLo])
           : computeLazyRangeCodes([brushLo, brushHi]);
         if (!targetCodes) {
-          filterStore.writePredicateNoDelta(dimSlot, 0, lazyEncodedState.codes, 0, 0);
+          filterStore.writePredicateNoDelta(dimSlot, 0, lazyEncodedState.codes, 0, 0, lazyEncodedState);
           lazyEncodedState.hasActiveFilterMask = true;
           lazyEncodedState.lastSelectedCount = 0;
           return;
@@ -13269,7 +18280,7 @@ self.onmessage = async function(event) {
           argA = lazyEncodedState.selectionMarks;
           for (var mi = 0; mi < targetCount; ++mi) argA[targetCodes[mi]] = argB;
         }
-        filterStore.writePredicateNoDelta(dimSlot, writeMode, lazyEncodedState.codes, argA, argB);
+        filterStore.writePredicateNoDelta(dimSlot, writeMode, lazyEncodedState.codes, argA, argB, lazyEncodedState);
         lazyEncodedState.hasActiveFilterMask = true;
         lazyEncodedState.lastSelectedCount = selCount;
       }
@@ -13302,8 +18313,30 @@ self.onmessage = async function(event) {
         brushLo = lo;
         brushHi = hi;
         brushDimSource = isRaw
-          ? function() { return { isNumeric: true, rawVals: rawNumericState.values, lazyCodes: null, lazyCodeToValue: null }; }
-          : function() { return { isNumeric: lazyEncodedState.isPureNumeric, rawVals: null, lazyCodes: lazyEncodedState.codes, lazyCodeToValue: lazyEncodedState.codeToValue }; };
+          ? function() {
+              return {
+                codesHandle: null,
+                getRawVals: getRawNumericValues,
+                isNumeric: true,
+                lazyCodeCounts: null,
+                lazyCodes: null,
+                lazyCodeToValue: null,
+                rawCol: rawNumericState.numCol || rawNumericState,
+                rawVals: getRawNumericValues()
+              };
+            }
+          : function() {
+              return {
+                codesHandle: lazyEncodedState,
+                getRawVals: null,
+                isNumeric: lazyEncodedState.isPureNumeric,
+                lazyCodeCounts: lazyEncodedState.codeCounts,
+                lazyCodes: lazyEncodedState.codes,
+                lazyCodeToValue: lazyEncodedState.codeToValue,
+                rawCol: null,
+                rawVals: null
+              };
+            };
         dimSlot.materialize = isRaw ? materializeRawBrushBitset : materializeLazyBrushBitset;
         filterStore.markDirty(dimSlot);
         if (isRaw) {
@@ -13683,7 +18716,7 @@ self.onmessage = async function(event) {
         ensureDeferredReady();
 
         if (rawNumericState && !values) {
-          var rVals = rawNumericState.values,
+          var rVals = getRawNumericValues(),
               rMin,
               rMax,
               ri,
@@ -13691,12 +18724,18 @@ self.onmessage = async function(event) {
               rActive = getActiveRows();
           if (!rActive) {
             if (!n) return { max: null, min: null };
+            if (rawNumericState.boundsVersion === rawNumericState.version) {
+              return { max: rawNumericState.cachedMax, min: rawNumericState.cachedMin };
+            }
             rMin = rMax = rVals[0];
             for (ri = 1; ri < n; ++ri) {
               rv = rVals[ri];
               if (rv < rMin) rMin = rv;
-              if (rv > rMax) rMax = rv;
+              else if (rv > rMax) rMax = rv;
             }
+            rawNumericState.cachedMin = rMin;
+            rawNumericState.cachedMax = rMax;
+            rawNumericState.boundsVersion = rawNumericState.version;
             return { max: rMax, min: rMin };
           }
           var rLen = rActive.length,
@@ -13856,7 +18895,7 @@ self.onmessage = async function(event) {
           return null;
         }
 
-        var rawVals = isRaw ? rawNumericState.values : null,
+        var rawVals = isRaw ? getRawNumericValues() : null,
             codes = isRaw ? null : lazyEncodedState.codes,
             useNumeric = isRaw || lazyEncodedState.isPureNumeric,
             keyTable = isRaw ? null : (useNumeric ? lazyEncodedState.codeToValue : getLazyCodeRank()),
@@ -14373,10 +19412,12 @@ self.onmessage = async function(event) {
             reduceSplitField = null,
             metricPlan = null,
             metricBuffers = null,
+            slotWasmCache = { _wasmHandle: null, _wasmMirror: null },
             unfilteredData = null,
             unfilteredRowCounts = null,
             unfilteredTmpCounts = null,
             unfilteredSlotCount = 0,
+            unfilteredRowLength = 0,
             unfilteredSplitMode = null,
             unfilteredSplitStride = 0,
             unfilteredValid = false,
@@ -14444,7 +19485,7 @@ self.onmessage = async function(event) {
           if (!lazyIdentityMode || !lazyEncodedState) {
             return;
           }
-          if (lazyOrderVersion === lazyEncodedState.version) {
+          if (lazyOrderVersion === lazyEncodedState.dictVersion) {
             return;
           }
           var codeToValue = lazyEncodedState.codeToValue,
@@ -14479,7 +19520,7 @@ self.onmessage = async function(event) {
 
           lazySortedCodes = sorted;
           k = sorted.length;
-          lazyOrderVersion = lazyEncodedState.version;
+          lazyOrderVersion = lazyEncodedState.dictVersion;
           lazyCodeToGroup = null;
           groups = null;
           valuesSynced = false;
@@ -14577,6 +19618,9 @@ self.onmessage = async function(event) {
               keySet = new Map(),
               codeBuckets = new Array(codeLen),
               invalid = false;
+          unfilteredValid = false;
+          buffersHoldUnfiltered = false;
+          unfilteredRowLength = 0;
 
           for (c = 1; c < codeLen; ++c) {
             if (!codeCounts[c]) continue;
@@ -14633,6 +19677,27 @@ self.onmessage = async function(event) {
           valuesSynced = false;
         }
 
+        function ensureGroupMetricBuffers(required, preserve) {
+          metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, required, preserve, getActiveWasmEngine());
+          return metricBuffers;
+        }
+
+        function freeGroupSlotWasm() {
+          var wasm = getExistingWasmEngine();
+          if (wasm) {
+            if (slotWasmCache._wasmHandle) wasm.freeHandle(slotWasmCache._wasmHandle);
+            if (slotWasmCache._wasmMirror) wasm.freeHandle(slotWasmCache._wasmMirror);
+          }
+          slotWasmCache._wasmHandle = null;
+          slotWasmCache._wasmMirror = null;
+          slotWasmCache._wasmMirrorSrc = null;
+          slotWasmCache._wasmMirrorLen = 0;
+        }
+
+        function getSlotCache() {
+          return lazyIdentityMode ? lazyEncodedState : slotWasmCache;
+        }
+
         function ensureRawBucketLayout() {
           if (!rawBucketMode || !rawNumericState) {
             return;
@@ -14641,8 +19706,7 @@ self.onmessage = async function(event) {
             return;
           }
 
-          var vals = rawNumericState.values,
-              step = rawBucketTimeStep,
+          var step = rawBucketTimeStep,
               timeOff = rawBucketTimeOffset,
               start = rawBucketIndexedLength,
               keysArr = rawBucketKeys,
@@ -14662,16 +19726,42 @@ self.onmessage = async function(event) {
           if (!groupIndex || groupIndex.length < n) {
             var nextCap = (groupIndex && groupIndex.length) ? groupIndex.length : 64;
             while (nextCap < n) nextCap <<= 1;
-            if (groupIndex && groupIndex.length > 0 && start > 0) {
-              var grown = new Uint32Array(nextCap);
-              grown.set(groupIndex.subarray(0, start));
-              groupIndex = grown;
-            } else {
-              groupIndex = new Uint32Array(nextCap);
+            var wasmRb = getActiveWasmEngine();
+            var rbDone = false;
+            if (wasmRb) {
+              var onRbRef = function(v) { groupIndex = v; };
+              var nextRbH;
+              if (slotWasmCache._wasmHandle && slotWasmCache._wasmHandle.alive) {
+                nextRbH = wasmRb.reallocU32(slotWasmCache._wasmHandle, nextCap, start, onRbRef);
+              } else {
+                if (slotWasmCache._wasmMirror) {
+                  wasmRb.freeHandle(slotWasmCache._wasmMirror);
+                  slotWasmCache._wasmMirror = null;
+                }
+                nextRbH = wasmRb.allocU32(nextCap, onRbRef);
+                if (nextRbH && groupIndex && start > 0) {
+                  nextRbH.view.set(groupIndex.subarray(0, start));
+                }
+              }
+              if (nextRbH) {
+                slotWasmCache._wasmHandle = nextRbH;
+                groupIndex = nextRbH.view;
+                rbDone = true;
+              }
+            }
+            if (!rbDone) {
+              if (groupIndex && groupIndex.length > 0 && start > 0) {
+                var grown = new Uint32Array(nextCap);
+                grown.set(groupIndex.subarray(0, start));
+                groupIndex = grown;
+              } else {
+                groupIndex = new Uint32Array(nextCap);
+              }
             }
           }
 
-          var lastBk = NaN,
+          var vals = getRawNumericValues(),
+              lastBk = NaN,
               lastId = -1;
 
           if (step > 0) {
@@ -14788,6 +19878,7 @@ self.onmessage = async function(event) {
           if (!rawBucketMode) {
             return;
           }
+          freeGroupSlotWasm();
           rawBucketKeys = null;
           rawBucketMap = null;
           rawBucketSortedOrder = null;
@@ -14805,6 +19896,7 @@ self.onmessage = async function(event) {
           if (!rawBucketMode) {
             return;
           }
+          freeGroupSlotWasm();
           rawBucketMode = false;
           rawBucketKeys = null;
           rawBucketMap = null;
@@ -15071,6 +20163,7 @@ self.onmessage = async function(event) {
           if (!lazyIdentityMode && !lazyBucketMode) {
             return;
           }
+          freeGroupSlotWasm();
 
           var wasIdentity = lazyIdentityMode;
           lazyIdentityMode = false;
@@ -15151,15 +20244,18 @@ self.onmessage = async function(event) {
           sparseSplitStride = -1;
           unfilteredValid = false;
           buffersHoldUnfiltered = false;
+          unfilteredRowLength = 0;
         }
 
         function markBuffersHoldUnfiltered(totalSlots) {
           if (!metricPlan || !metricBuffers || totalSlots <= 0 || totalSlots * metricPlan.stride > 131072) {
             buffersHoldUnfiltered = false;
             unfilteredValid = false;
+            unfilteredRowLength = 0;
             return;
           }
           unfilteredSlotCount = totalSlots;
+          unfilteredRowLength = n;
           unfilteredSplitMode = splitMode;
           unfilteredSplitStride = splitActiveStride;
           unfilteredRowCounts = null;
@@ -15206,9 +20302,42 @@ self.onmessage = async function(event) {
 
         function hasValidUnfilteredCache(totalSlots) {
           return (unfilteredValid || buffersHoldUnfiltered)
+            && unfilteredRowLength === n
             && unfilteredSlotCount === totalSlots
             && unfilteredSplitMode === splitMode
             && unfilteredSplitStride === splitActiveStride;
+        }
+
+        function canIncrementallyExtendUnfiltered(totalSlots) {
+          return (lazyIdentityMode || rawBucketMode || lazyBucketMode)
+            && !values
+            && (unfilteredValid || buffersHoldUnfiltered)
+            && unfilteredRowLength > 0
+            && unfilteredRowLength < n
+            && unfilteredSlotCount > 0
+            && totalSlots >= unfilteredSlotCount
+            && unfilteredSplitMode === splitMode
+            && unfilteredSplitStride === splitActiveStride
+            && (reduceMode === 'metricSpec' || (reduceMode === 'splitMetricSpec' && splitMode === 'dense'));
+        }
+
+        function prepareIncrementalUnfiltered(totalSlots) {
+          var stride = metricPlan.stride;
+          var prevSlots = unfilteredSlotCount;
+          var startRow = unfilteredRowLength;
+          if (buffersHoldUnfiltered) {
+            unfilteredValid = false;
+            ensureGroupMetricBuffers(totalSlots, true);
+          } else {
+            ensureGroupMetricBuffers(totalSlots, false);
+            metricBuffers.data.set(unfilteredData.subarray(0, prevSlots * stride));
+            unfilteredValid = false;
+          }
+          if (totalSlots > prevSlots) {
+            zeroMetricBuffersRange(metricBuffers, prevSlots, totalSlots);
+          }
+          buffersHoldUnfiltered = false;
+          return startRow;
         }
 
         function restoreUnfilteredIntoBuffers(totalSlots, forMutation) {
@@ -15219,10 +20348,14 @@ self.onmessage = async function(event) {
             if (forMutation) {
               materializeUnfilteredCacheIfNeeded();
             }
+            // Ensure buffers live in WASM arena if WASM was toggled on after unfiltered build
+            if (getActiveWasmEngine()) {
+              ensureGroupMetricBuffers(totalSlots, true);
+            }
             return true;
           }
           if (!unfilteredData) return false;
-          metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, totalSlots, false);
+          ensureGroupMetricBuffers(totalSlots, false);
           metricBuffers.data.set(unfilteredData.subarray(0, totalSlots * metricPlan.stride));
           buffersHoldUnfiltered = !forMutation;
           return true;
@@ -15236,7 +20369,11 @@ self.onmessage = async function(event) {
         }
 
         function coScanInfo() {
-          if (!resetNeeded || iterable || groupAll || reduceMode !== 'metricSpec' || !metricPlan || !metricPlan.canCoScan) {
+          if (!resetNeeded || iterable || groupAll || !metricPlan) {
+            return null;
+          }
+          var isSplit = reduceMode === 'splitMetricSpec';
+          if (!isSplit && (reduceMode !== 'metricSpec' || !metricPlan.canCoScan)) {
             return null;
           }
           if (lazyIdentityMode) {
@@ -15255,16 +20392,57 @@ self.onmessage = async function(event) {
             return null;
           }
           var applyFilteredRemovals = hasOtherActiveDimensionFilters();
+          if (isSplit) {
+            var sCol = getSplitColumn(reduceSplitField);
+            var sStride = sCol.codeToKey.length;
+            if (!sStride || slotCount * sStride > 262144) {
+              return null;
+            }
+            var sTotalSlots = slotCount * sStride;
+            var splitInfo = {
+              buffers: metricBuffers,
+              commit: function() {
+                splitMode = 'dense';
+                splitActiveStride = sStride;
+                resetNeeded = false;
+                valuesSynced = false;
+              },
+              ensureBuffers: function() {
+                materializeUnfilteredCacheIfNeeded();
+                ensureGroupMetricBuffers(sTotalSlots, false);
+                splitInfo.buffers = metricBuffers;
+              },
+              getSlotArr: getPrimarySlotArray,
+              getSplitCodes: function() { return sCol.codes; },
+              groupRef: group,
+              isSplitDense: true,
+              plan: metricPlan,
+              slotArr: slotArr,
+              slotCache: getSlotCache(),
+              slotCount: sTotalSlots,
+              slotLen: n,
+              splitCache: sCol,
+              splitCodes: sCol.codes,
+              splitStride: sStride,
+              unfiltered: !applyFilteredRemovals,
+              usesGlobalActive: applyFilteredRemovals && !dimSlot.active
+            };
+            return splitInfo;
+          }
+          var incStart = (!applyFilteredRemovals && canIncrementallyExtendUnfiltered(slotCount))
+            ? unfilteredRowLength
+            : 0;
           var info = {
             buffers: metricBuffers,
             canComplement: function() {
               return hasValidUnfilteredCache(slotCount);
             },
             cleanupComplement: function(exclIndices, exclLen) {
+              var liveSlots = getPrimarySlotArray();
               var exCntOff = getExactCountOffset(metricPlan, getNumericColumn);
-              var trk = exCntOff < 0 ? ensureUnfilteredRowCounts(slotCount, slotArr, null, 0) : null;
+              var trk = exCntOff < 0 ? ensureUnfilteredRowCounts(slotCount, liveSlots, null, 0) : null;
               var tmpC = exCntOff < 0 ? ensureUnfilteredTmpCounts(slotCount) : null;
-              cleanupComplementEmptySlots(metricBuffers, metricPlan, exCntOff, slotArr, null, 0, trk, tmpC, exclIndices, exclLen, slotCount);
+              cleanupComplementEmptySlots(metricBuffers, metricPlan, exCntOff, liveSlots, null, 0, trk, tmpC, exclIndices, exclLen, slotCount);
             },
             coScanKey: metricPlan.coScanKey,
             commit: function(saveCache) {
@@ -15276,19 +20454,28 @@ self.onmessage = async function(event) {
             },
             ensureBuffers: function() {
               materializeUnfilteredCacheIfNeeded();
-              metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, slotCount, false);
+              ensureGroupMetricBuffers(slotCount, false);
               info.buffers = metricBuffers;
             },
+            getSlotArr: getPrimarySlotArray,
             groupRef: group,
+            incrementalStart: incStart,
             plan: metricPlan,
+            prepareIncremental: function() {
+              var sRow = prepareIncrementalUnfiltered(slotCount);
+              info.buffers = metricBuffers;
+              return sRow;
+            },
             prepareZero: function() {
               materializeUnfilteredCacheIfNeeded();
-              metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, slotCount, false);
+              ensureGroupMetricBuffers(slotCount, false);
               zeroMetricBuffers(metricBuffers, slotCount);
               info.buffers = metricBuffers;
             },
             slotArr: slotArr,
+            slotCache: getSlotCache(),
             slotCount: slotCount,
+            slotLen: n,
             tryRestoreUnfiltered: function(forMutation) {
               if (restoreUnfilteredIntoBuffers(slotCount, !!forMutation)) {
                 info.buffers = metricBuffers;
@@ -15307,10 +20494,11 @@ self.onmessage = async function(event) {
 
         // Incorporates the specified new values into this group.
         // This function is responsible for updating groups and groupIndex.
-        function add(newValues, newIndex, n0, n1, appendedCodes) {
-          unfilteredValid = false;
-          buffersHoldUnfiltered = false;
+        function add(newValues, newIndex, n0, n1) {
           if (groupAll && (rawNumericState || lazyEncodedState) && !values) {
+            unfilteredValid = false;
+            buffersHoldUnfiltered = false;
+            unfilteredRowLength = 0;
             k = 1;
             if (!groups || !groups.length) {
               groups = [{ key: null, value: resetNeeded ? undefined : reduceInitial() }];
@@ -15350,6 +20538,10 @@ self.onmessage = async function(event) {
             setFilterListener(updateMany, resetMany);
             return;
           }
+
+          unfilteredValid = false;
+          buffersHoldUnfiltered = false;
+          unfilteredRowLength = 0;
 
           if (iterable) {
             n0old = n0;
@@ -15515,6 +20707,7 @@ self.onmessage = async function(event) {
         function removeData(reIndex) {
           unfilteredValid = false;
           buffersHoldUnfiltered = false;
+          unfilteredRowLength = 0;
           sparseLayoutVersionReset();
 
           if (rawBucketMode && rawNumericState && !values) {
@@ -15625,7 +20818,7 @@ self.onmessage = async function(event) {
 
         // Reduces the specified selected or deselected records.
         function updateMany(filterSlot, added, removed, notFilter, forceReset) {
-          if (notFilter) { unfilteredValid = false; buffersHoldUnfiltered = false; }
+          if (notFilter) { unfilteredValid = false; buffersHoldUnfiltered = false; unfilteredRowLength = 0; }
           if (filterSlot === dimSlot || resetNeeded) return;
 
           var i,
@@ -15793,7 +20986,7 @@ self.onmessage = async function(event) {
 
         // Reduces the specified selected or deselected records (cardinality 1).
         function updateOne(filterSlot, added, removed, notFilter, forceReset) {
-          if (notFilter) { unfilteredValid = false; buffersHoldUnfiltered = false; }
+          if (notFilter) { unfilteredValid = false; buffersHoldUnfiltered = false; unfilteredRowLength = 0; }
           if (filterSlot === dimSlot || resetNeeded) return;
 
           var i,
@@ -15990,21 +21183,30 @@ self.onmessage = async function(event) {
             }
 
             if (reduceMode === 'metricSpec') {
+              var wasmReset = getActiveWasmEngine();
+              var sCache = getSlotCache();
               if (!applyFilteredRemovals) {
                 if (!restoreUnfilteredIntoBuffers(slotCount, false)) {
-                  buffersHoldUnfiltered = false;
-                  unfilteredValid = false;
-                  metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, slotCount, false);
-                  zeroMetricBuffers(metricBuffers, slotCount);
-                  reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, slotArr, n, slotCount);
-                  markBuffersHoldUnfiltered(slotCount);
+                  if (canIncrementallyExtendUnfiltered(slotCount)) {
+                    var incStart = prepareIncrementalUnfiltered(slotCount);
+                    reduceGroupedRange(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), incStart, n, slotCount, wasmReset, sCache);
+                    markBuffersHoldUnfiltered(slotCount);
+                  } else {
+                    buffersHoldUnfiltered = false;
+                    unfilteredValid = false;
+                    unfilteredRowLength = 0;
+                    ensureGroupMetricBuffers(slotCount, false);
+                    zeroMetricBuffers(metricBuffers, slotCount);
+                    reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), n, slotCount, wasmReset, sCache);
+                    markBuffersHoldUnfiltered(slotCount);
+                  }
                 }
               } else if (brushActive && brushFalcon && transientFilterDepth === 0 && !dimSlot.active && brushFalcon.hasGroup(group)) {
                 var singleInfo = {
                   buffers: metricBuffers,
                   ensureBuffers: function() {
                     materializeUnfilteredCacheIfNeeded();
-                    metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, slotCount, false);
+                    ensureGroupMetricBuffers(slotCount, false);
                     singleInfo.buffers = metricBuffers;
                   },
                   groupRef: group,
@@ -16016,30 +21218,32 @@ self.onmessage = async function(event) {
                 var mActCnt = !dimSlot.active ? filteredCount() : filterStore.countActive(dimSlot);
                 if (mActCnt === 0) {
                   materializeUnfilteredCacheIfNeeded();
-                  metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, slotCount, false);
+                  ensureGroupMetricBuffers(slotCount, false);
                   zeroMetricBuffers(metricBuffers, slotCount);
                 } else if (mActCnt === n && restoreUnfilteredIntoBuffers(slotCount, false)) ; else if (mActCnt > (n >>> 1) && hasValidUnfilteredCache(slotCount) && canPlanUseComplement(metricPlan, getNumericColumn)) {
                   var mExcl = getExcludedRows(dimSlot.active ? dimSlot : null);
                   restoreUnfilteredIntoBuffers(slotCount, true);
                   if (mExcl.length > 0) {
-                    reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, slotArr, mExcl.indices, mExcl.length, -1, slotCount);
+                    reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), mExcl.handle ? mExcl.handle.view : mExcl.indices, mExcl.length, -1, slotCount, wasmReset, mExcl.handle, sCache, n);
+                    var liveMSlots = getPrimarySlotArray();
+                    var liveMExcl = mExcl.handle ? mExcl.handle.view : mExcl.indices;
                     var mExCntOff = getExactCountOffset(metricPlan, getNumericColumn);
-                    var mTrk = mExCntOff < 0 ? ensureUnfilteredRowCounts(slotCount, slotArr, null, 0) : null;
+                    var mTrk = mExCntOff < 0 ? ensureUnfilteredRowCounts(slotCount, liveMSlots, null, 0) : null;
                     cleanupComplementEmptySlots(
-                      metricBuffers, metricPlan, mExCntOff, slotArr, null, 0,
+                      metricBuffers, metricPlan, mExCntOff, liveMSlots, null, 0,
                       mTrk, mExCntOff < 0 ? ensureUnfilteredTmpCounts(slotCount) : null,
-                      mExcl.indices, mExcl.length, slotCount
+                      liveMExcl, mExcl.length, slotCount
                     );
                   }
                 } else {
                   materializeUnfilteredCacheIfNeeded();
-                  metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, slotCount, false);
+                  ensureGroupMetricBuffers(slotCount, false);
                   zeroMetricBuffers(metricBuffers, slotCount);
                   rows = !dimSlot.active ? getActiveRows() : collectZeroExceptRows(dimSlot);
                   if (!rows) {
-                    reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, slotArr, n, slotCount);
+                    reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), n, slotCount, wasmReset, sCache);
                   } else {
-                    reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, slotArr, rows.indices, rows.length, 1, slotCount);
+                    reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), rows.handle ? rows.handle.view : rows.indices, rows.length, 1, slotCount, wasmReset, rows.handle, sCache, n);
                   }
                 }
               }
@@ -16048,6 +21252,8 @@ self.onmessage = async function(event) {
             }
 
             if (reduceMode === 'splitMetricSpec') {
+              var wasmSplitR = getActiveWasmEngine();
+              var spSlotCache = getSlotCache();
               var splitCol = getSplitColumn(reduceSplitField),
                   stride = splitCol.codeToKey.length;
               splitActiveStride = stride;
@@ -16055,7 +21261,8 @@ self.onmessage = async function(event) {
                 splitMode = 'dense';
                 buffersHoldUnfiltered = false;
                 unfilteredValid = false;
-                metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+                unfilteredRowLength = 0;
+                ensureGroupMetricBuffers(1, false);
                 zeroMetricBuffers(metricBuffers, 1);
                 valuesSynced = false;
                 return;
@@ -16065,41 +21272,63 @@ self.onmessage = async function(event) {
                 var totalSlots = slotCount * stride;
                 if (!applyFilteredRemovals) {
                   if (!restoreUnfilteredIntoBuffers(totalSlots, false)) {
-                    buffersHoldUnfiltered = false;
-                    unfilteredValid = false;
-                    metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, totalSlots, false);
-                    zeroMetricBuffers(metricBuffers, totalSlots);
-                    reduceSplitDenseAll(metricBuffers, metricPlan, getNumericColumn, slotArr, splitCol.codes, stride, n, totalSlots);
-                    markBuffersHoldUnfiltered(totalSlots);
+                    if (canIncrementallyExtendUnfiltered(totalSlots)) {
+                      var incSplitStart = prepareIncrementalUnfiltered(totalSlots);
+                      reduceSplitDenseRange(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), splitCol.codes, stride, incSplitStart, n, totalSlots, wasmSplitR, spSlotCache, splitCol);
+                      markBuffersHoldUnfiltered(totalSlots);
+                    } else {
+                      buffersHoldUnfiltered = false;
+                      unfilteredValid = false;
+                      unfilteredRowLength = 0;
+                      ensureGroupMetricBuffers(totalSlots, false);
+                      zeroMetricBuffers(metricBuffers, totalSlots);
+                      reduceSplitDenseAll(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), splitCol.codes, stride, n, totalSlots, wasmSplitR, spSlotCache, splitCol);
+                      markBuffersHoldUnfiltered(totalSlots);
+                    }
                   }
+                } else if (brushActive && brushFalcon && transientFilterDepth === 0 && !dimSlot.active && brushFalcon.hasGroup(group)) {
+                  var splitSingleInfo = {
+                    buffers: metricBuffers,
+                    ensureBuffers: function() {
+                      materializeUnfilteredCacheIfNeeded();
+                      ensureGroupMetricBuffers(totalSlots, false);
+                      splitSingleInfo.buffers = metricBuffers;
+                    },
+                    groupRef: group,
+                    slotArr: slotArr,
+                    slotCount: totalSlots
+                  };
+                  brushFalcon.applyQuerySingle(brushQueryKind, brushLo, brushHi, splitSingleInfo);
                 } else {
                   var sdActCnt = !dimSlot.active ? filteredCount() : filterStore.countActive(dimSlot);
                   if (sdActCnt === 0) {
                     materializeUnfilteredCacheIfNeeded();
-                    metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, totalSlots, false);
+                    ensureGroupMetricBuffers(totalSlots, false);
                     zeroMetricBuffers(metricBuffers, totalSlots);
                   } else if (sdActCnt === n && restoreUnfilteredIntoBuffers(totalSlots, false)) ; else if (sdActCnt > (n >>> 1) && hasValidUnfilteredCache(totalSlots) && canPlanUseComplement(metricPlan, getNumericColumn)) {
                     var sdExcl = getExcludedRows(dimSlot.active ? dimSlot : null);
                     restoreUnfilteredIntoBuffers(totalSlots, true);
                     if (sdExcl.length > 0) {
-                      reduceSplitDenseIndexed(metricBuffers, metricPlan, getNumericColumn, slotArr, splitCol.codes, stride, sdExcl.indices, sdExcl.length, -1, totalSlots);
+                      reduceSplitDenseIndexed(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), splitCol.codes, stride, sdExcl.handle ? sdExcl.handle.view : sdExcl.indices, sdExcl.length, -1, totalSlots, wasmSplitR, sdExcl.handle, spSlotCache, splitCol, n);
+                      var liveSdSlots = getPrimarySlotArray();
+                      var liveSdExcl = sdExcl.handle ? sdExcl.handle.view : sdExcl.indices;
                       var sdExCntOff = getExactCountOffset(metricPlan, getNumericColumn);
-                      var sdTrk = sdExCntOff < 0 ? ensureUnfilteredRowCounts(totalSlots, slotArr, splitCol.codes, stride) : null;
+                      var sdTrk = sdExCntOff < 0 ? ensureUnfilteredRowCounts(totalSlots, liveSdSlots, splitCol.codes, stride) : null;
                       cleanupComplementEmptySlots(
-                        metricBuffers, metricPlan, sdExCntOff, slotArr, splitCol.codes, stride,
+                        metricBuffers, metricPlan, sdExCntOff, liveSdSlots, splitCol.codes, stride,
                         sdTrk, sdExCntOff < 0 ? ensureUnfilteredTmpCounts(totalSlots) : null,
-                        sdExcl.indices, sdExcl.length, totalSlots
+                        liveSdExcl, sdExcl.length, totalSlots
                       );
                     }
                   } else {
                     materializeUnfilteredCacheIfNeeded();
-                    metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, totalSlots, false);
+                    ensureGroupMetricBuffers(totalSlots, false);
                     zeroMetricBuffers(metricBuffers, totalSlots);
                     rows = !dimSlot.active ? getActiveRows() : collectZeroExceptRows(dimSlot);
                     if (!rows) {
-                      reduceSplitDenseAll(metricBuffers, metricPlan, getNumericColumn, slotArr, splitCol.codes, stride, n, totalSlots);
+                      reduceSplitDenseAll(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), splitCol.codes, stride, n, totalSlots, wasmSplitR, spSlotCache, splitCol);
                     } else {
-                      reduceSplitDenseIndexed(metricBuffers, metricPlan, getNumericColumn, slotArr, splitCol.codes, stride, rows.indices, rows.length, 1, totalSlots);
+                      reduceSplitDenseIndexed(metricBuffers, metricPlan, getNumericColumn, getPrimarySlotArray(), splitCol.codes, stride, rows.handle ? rows.handle.view : rows.indices, rows.length, 1, totalSlots, wasmSplitR, rows.handle, spSlotCache, splitCol, n);
                     }
                   }
                 }
@@ -16111,7 +21340,8 @@ self.onmessage = async function(event) {
                   if (!restoreUnfilteredIntoBuffers(sparsePairCount, false)) {
                     buffersHoldUnfiltered = false;
                     unfilteredValid = false;
-                    metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, spSlots, false);
+                    unfilteredRowLength = 0;
+                    ensureGroupMetricBuffers(spSlots, false);
                     zeroMetricBuffers(metricBuffers, sparsePairCount);
                     reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, sparsePairGroupIds, n, sparsePairCount);
                     markBuffersHoldUnfiltered(sparsePairCount);
@@ -16120,30 +21350,31 @@ self.onmessage = async function(event) {
                   var spActCnt = !dimSlot.active ? filteredCount() : filterStore.countActive(dimSlot);
                   if (spActCnt === 0) {
                     materializeUnfilteredCacheIfNeeded();
-                    metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, spSlots, false);
+                    ensureGroupMetricBuffers(spSlots, false);
                     zeroMetricBuffers(metricBuffers, sparsePairCount);
                   } else if (spActCnt === n && restoreUnfilteredIntoBuffers(sparsePairCount, false)) ; else if (spActCnt > (n >>> 1) && hasValidUnfilteredCache(sparsePairCount) && canPlanUseComplement(metricPlan, getNumericColumn)) {
                     var spExcl = getExcludedRows(dimSlot.active ? dimSlot : null);
                     restoreUnfilteredIntoBuffers(sparsePairCount, true);
                     if (spExcl.length > 0) {
-                      reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, sparsePairGroupIds, spExcl.indices, spExcl.length, -1, sparsePairCount);
+                      var liveSpExcl = spExcl.handle ? spExcl.handle.view : spExcl.indices;
+                      reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, sparsePairGroupIds, liveSpExcl, spExcl.length, -1, sparsePairCount);
                       var spExCntOff = getExactCountOffset(metricPlan, getNumericColumn);
                       var spTrk = spExCntOff < 0 ? ensureUnfilteredRowCounts(sparsePairCount, sparsePairGroupIds, null, 0) : null;
                       cleanupComplementEmptySlots(
                         metricBuffers, metricPlan, spExCntOff, sparsePairGroupIds, null, 0,
                         spTrk, spExCntOff < 0 ? ensureUnfilteredTmpCounts(sparsePairCount) : null,
-                        spExcl.indices, spExcl.length, sparsePairCount
+                        liveSpExcl, spExcl.length, sparsePairCount
                       );
                     }
                   } else {
                     materializeUnfilteredCacheIfNeeded();
-                    metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, spSlots, false);
+                    ensureGroupMetricBuffers(spSlots, false);
                     zeroMetricBuffers(metricBuffers, sparsePairCount);
                     rows = !dimSlot.active ? getActiveRows() : collectZeroExceptRows(dimSlot);
                     if (!rows) {
                       reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, sparsePairGroupIds, n, sparsePairCount);
                     } else {
-                      reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, sparsePairGroupIds, rows.indices, rows.length, 1, sparsePairCount);
+                      reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, sparsePairGroupIds, rows.handle ? rows.handle.view : rows.indices, rows.length, 1, sparsePairCount);
                     }
                   }
                 }
@@ -16229,18 +21460,20 @@ self.onmessage = async function(event) {
             }
 
             if (reduceMode === 'metricSpec') {
+              var wasmOne = getActiveWasmEngine();
               buffersHoldUnfiltered = false;
               unfilteredValid = false;
-              metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+              unfilteredRowLength = 0;
+              ensureGroupMetricBuffers(1, false);
               zeroMetricBuffers(metricBuffers, 1);
               if (!applyFilteredRemovals) {
-                reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n);
+                reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n, wasmOne);
               } else {
                 rows = !dimSlot.active ? getActiveRows() : collectZeroExceptRows(dimSlot);
                 if (!rows) {
-                  reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n);
+                  reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n, wasmOne);
                 } else {
-                  reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, rows.indices, rows.length, 1);
+                  reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, rows.handle ? rows.handle.view : rows.indices, rows.length, 1, rows.handle);
                 }
               }
               valuesSynced = false;
@@ -16248,23 +21481,25 @@ self.onmessage = async function(event) {
             }
 
             if (reduceMode === 'splitMetricSpec') {
+              var wasmOneSp = getActiveWasmEngine();
               buffersHoldUnfiltered = false;
               unfilteredValid = false;
+              unfilteredRowLength = 0;
               var splitCol = getSplitColumn(reduceSplitField),
                   stride = splitCol.codeToKey.length;
               splitMode = 'dense';
               splitActiveStride = stride;
-              metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, stride || 1, false);
+              ensureGroupMetricBuffers(stride || 1, false);
               zeroMetricBuffers(metricBuffers, stride);
               if (stride > 0) {
                 if (!applyFilteredRemovals) {
-                  reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, splitCol.codes, n, stride);
+                  reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, splitCol.codes, n, stride, wasmOneSp, splitCol);
                 } else {
                   rows = !dimSlot.active ? getActiveRows() : collectZeroExceptRows(dimSlot);
                   if (!rows) {
-                    reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, splitCol.codes, n, stride);
+                    reduceGroupedAll(metricBuffers, metricPlan, getNumericColumn, splitCol.codes, n, stride, wasmOneSp, splitCol);
                   } else {
-                    reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, splitCol.codes, rows.indices, rows.length, 1, stride);
+                    reduceGroupedIndexed(metricBuffers, metricPlan, getNumericColumn, splitCol.codes, rows.handle ? rows.handle.view : rows.indices, rows.length, 1, stride, wasmOneSp, rows.handle, splitCol, n);
                   }
                 }
               }
@@ -16391,14 +21626,16 @@ self.onmessage = async function(event) {
           reduceMetricSpec = resolved ? resolved.metrics : null;
           reduceSplitField = resolved ? resolved.splitField : null;
           metricPlan = reduceMetricSpec ? compileMetricPlan(reduceMetricSpec) : null;
+          freeMetricBuffers(metricBuffers, getExistingWasmEngine());
           metricBuffers = null;
           unfilteredValid = false;
           buffersHoldUnfiltered = false;
+          unfilteredRowLength = 0;
           unfilteredData = null;
           unfilteredRowCounts = null;
           unfilteredTmpCounts = null;
           if (brushFalcon && brushFalcon.hasGroup(group)) {
-            brushFalcon = null;
+            clearBrushFalcon();
             brushBuildFailed = false;
           }
           splitMode = null;
@@ -16453,13 +21690,17 @@ self.onmessage = async function(event) {
 
         // Removes this group and associated event listeners.
         function dispose() {
+          freeMetricBuffers(metricBuffers, getExistingWasmEngine());
+          metricBuffers = null;
+          freeGroupSlotWasm();
           unfilteredValid = false;
           buffersHoldUnfiltered = false;
+          unfilteredRowLength = 0;
           unfilteredData = null;
           unfilteredRowCounts = null;
           unfilteredTmpCounts = null;
           if (brushFalcon && brushFalcon.hasGroup(group)) {
-            brushFalcon = null;
+            clearBrushFalcon();
             brushBuildFailed = false;
           }
           var i = filterListeners.indexOf(update);
@@ -16506,6 +21747,8 @@ self.onmessage = async function(event) {
         if (brushDimSlot === dimSlot) {
           invalidateBrushState();
         }
+        freeLazyCodesHandles(lazyEncodedState);
+        freeRawNumericHandles(rawNumericState);
         filterStore.freeSlot(dimSlot);
         return dimension;
       }
@@ -16536,6 +21779,7 @@ self.onmessage = async function(event) {
           metricBuffers = null,
           unfilteredData = null,
           unfilteredValid = false,
+          unfilteredRowLength = 0,
           reduceMode = null,
           valueSynced = false,
           resetNeeded = true,
@@ -16552,13 +21796,30 @@ self.onmessage = async function(event) {
         }
         unfilteredData.set(metricBuffers.data.subarray(0, stride));
         unfilteredValid = true;
+        unfilteredRowLength = n;
+      }
+
+      function ensureScalarMetricBuffers() {
+        metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false, getActiveWasmEngine());
+        return metricBuffers;
       }
 
       function restoreUnfilteredScalar() {
-        if (!unfilteredValid || !unfilteredData || !metricPlan) return false;
-        metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+        if (!unfilteredValid || !unfilteredData || !metricPlan || unfilteredRowLength !== n) return false;
+        ensureScalarMetricBuffers();
         metricBuffers.data.set(unfilteredData.subarray(0, metricPlan.stride));
         return true;
+      }
+
+      function canIncrementallyExtendScalar() {
+        return unfilteredValid && unfilteredData !== null && metricPlan !== null
+          && unfilteredRowLength > 0 && unfilteredRowLength < n;
+      }
+
+      function prepareIncrementalScalar() {
+        ensureScalarMetricBuffers();
+        metricBuffers.data.set(unfilteredData.subarray(0, metricPlan.stride));
+        return unfilteredRowLength;
       }
 
       function coScanInfo() {
@@ -16566,10 +21827,11 @@ self.onmessage = async function(event) {
           return null;
         }
         var applyFilteredRemovals = hasAnyActiveDimensionFilters();
+        var incStart = (!applyFilteredRemovals && canIncrementallyExtendScalar()) ? unfilteredRowLength : 0;
         var info = {
           buffers: metricBuffers,
           canComplement: function() {
-            return unfilteredValid && unfilteredData !== null;
+            return unfilteredValid && unfilteredData !== null && unfilteredRowLength === n;
           },
           coScanKey: metricPlan.coScanKey,
           commit: function(saveCache) {
@@ -16578,13 +21840,19 @@ self.onmessage = async function(event) {
             valueSynced = false;
           },
           ensureBuffers: function() {
-            metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+            ensureScalarMetricBuffers();
             info.buffers = metricBuffers;
           },
           groupRef: group,
+          incrementalStart: incStart,
           plan: metricPlan,
+          prepareIncremental: function() {
+            var sRow = prepareIncrementalScalar();
+            info.buffers = metricBuffers;
+            return sRow;
+          },
           prepareZero: function() {
-            metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+            ensureScalarMetricBuffers();
             zeroMetricBuffers(metricBuffers, 1);
             info.buffers = metricBuffers;
           },
@@ -16613,9 +21881,19 @@ self.onmessage = async function(event) {
 
       // Incorporates the specified new values into this group.
       function add(newData, n0) {
-        unfilteredValid = false;
         var i,
             applyFilteredRemovals = hasAnyActiveDimensionFilters();
+
+        if (reduceMode === 'metricSpec') {
+          if (n > n0) {
+            resetNeeded = true;
+            valueSynced = false;
+          }
+          return;
+        }
+
+        unfilteredValid = false;
+        unfilteredRowLength = 0;
 
         if (resetNeeded) return;
 
@@ -16626,25 +21904,6 @@ self.onmessage = async function(event) {
             for (i = n0; i < n; ++i) {
               if (filterStore.isActive(i)) reduceValue += 1;
             }
-          }
-          return;
-        }
-
-        if (reduceMode === 'metricSpec') {
-          var addedLen = n - n0;
-          if (!addedLen) return;
-          deltaWorkBuf = ensureUint32Capacity(deltaWorkBuf, addedLen);
-          var count = 0;
-          if (!applyFilteredRemovals) {
-            for (i = n0; i < n; ++i) deltaWorkBuf[count++] = i;
-          } else {
-            for (i = n0; i < n; ++i) {
-              if (filterStore.isActive(i)) deltaWorkBuf[count++] = i;
-            }
-          }
-          if (count > 0) {
-            reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, deltaWorkBuf, count, 1);
-            valueSynced = false;
           }
           return;
         }
@@ -16661,7 +21920,10 @@ self.onmessage = async function(event) {
 
       // Reduces the specified selected or deselected records.
       function update(filterSlot, added, removed, notFilter, forceReset) {
-        if (notFilter) unfilteredValid = false;
+        if (notFilter) {
+          unfilteredValid = false;
+          unfilteredRowLength = 0;
+        }
         var i,
             k,
             len;
@@ -16740,18 +22002,25 @@ self.onmessage = async function(event) {
         }
 
         if (reduceMode === 'metricSpec') {
+          var wasmScalar = getActiveWasmEngine();
           if (!applyFilteredRemovals) {
             if (!restoreUnfilteredScalar()) {
-              metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
-              zeroMetricBuffers(metricBuffers, 1);
-              reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n);
-              saveUnfilteredScalar();
+              if (canIncrementallyExtendScalar()) {
+                var scalarIncStart = prepareIncrementalScalar();
+                reduceScalarRange(metricBuffers, metricPlan, getNumericColumn, scalarIncStart, n, wasmScalar);
+                saveUnfilteredScalar();
+              } else {
+                ensureScalarMetricBuffers();
+                zeroMetricBuffers(metricBuffers, 1);
+                reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n, wasmScalar);
+                saveUnfilteredScalar();
+              }
             }
           } else if (brushActive && brushFalcon && transientFilterDepth === 0 && brushFalcon.hasGroup(group)) {
             var kpiSingle = {
               buffers: metricBuffers,
               ensureBuffers: function() {
-                metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+                ensureScalarMetricBuffers();
                 kpiSingle.buffers = metricBuffers;
               },
               groupRef: group,
@@ -16762,22 +22031,22 @@ self.onmessage = async function(event) {
           } else {
             var sActCnt = filteredCount();
             if (sActCnt === 0) {
-              metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+              ensureScalarMetricBuffers();
               zeroMetricBuffers(metricBuffers, 1);
-            } else if (sActCnt === n && restoreUnfilteredScalar()) ; else if (sActCnt > (n >>> 1) && unfilteredValid && canPlanUseComplement(metricPlan, getNumericColumn)) {
+            } else if (sActCnt === n && restoreUnfilteredScalar()) ; else if (sActCnt > (n >>> 1) && unfilteredValid && unfilteredRowLength === n && canPlanUseComplement(metricPlan, getNumericColumn)) {
               var sExcl = getExcludedRows(null);
               restoreUnfilteredScalar();
               if (sExcl.length > 0) {
-                reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, sExcl.indices, sExcl.length, -1);
+                reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, sExcl.handle ? sExcl.handle.view : sExcl.indices, sExcl.length, -1, sExcl.handle);
               }
             } else {
-              metricBuffers = ensureMetricBuffers(metricBuffers, metricPlan, 1, false);
+              ensureScalarMetricBuffers();
               zeroMetricBuffers(metricBuffers, 1);
               var active = getActiveRows();
               if (!active) {
-                reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n);
+                reduceScalarAll(metricBuffers, metricPlan, getNumericColumn, n, wasmScalar);
               } else {
-                reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, active.indices, active.length, 1);
+                reduceScalarIndexed(metricBuffers, metricPlan, getNumericColumn, active.handle ? active.handle.view : active.indices, active.length, 1, active.handle);
               }
             }
           }
@@ -16806,11 +22075,13 @@ self.onmessage = async function(event) {
         var resolved = resolveReduceMetricSpec(addFn, removeFn, initialFn);
         reduceMetricSpec = resolved && !resolved.splitField ? resolved.metrics : null;
         metricPlan = reduceMetricSpec ? compileMetricPlan(reduceMetricSpec) : null;
+        freeMetricBuffers(metricBuffers, getExistingWasmEngine());
         metricBuffers = null;
         unfilteredValid = false;
+        unfilteredRowLength = 0;
         unfilteredData = null;
         if (brushFalcon && brushFalcon.hasGroup(group)) {
-          brushFalcon = null;
+          clearBrushFalcon();
           brushBuildFailed = false;
         }
         reduceMode = reduceMetricSpec ? 'metricSpec' : null;
@@ -16854,10 +22125,13 @@ self.onmessage = async function(event) {
 
       // Removes this group and associated event listeners.
       function dispose() {
+        freeMetricBuffers(metricBuffers, getExistingWasmEngine());
+        metricBuffers = null;
         unfilteredValid = false;
+        unfilteredRowLength = 0;
         unfilteredData = null;
         if (brushFalcon && brushFalcon.hasGroup(group)) {
-          brushFalcon = null;
+          clearBrushFalcon();
           brushBuildFailed = false;
         }
         var i = filterListeners.indexOf(update);
@@ -17226,7 +22500,7 @@ self.onmessage = async function(event) {
         : 0x100000000;
   }
 
-  const version = "3.2.1";
+  const version = "3.3.0";
 
   crossfilter.version = version;
 

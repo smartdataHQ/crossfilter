@@ -587,6 +587,69 @@ function copyColumnValues(target, targetOffset, source, length) {
     target[targetOffset + rowIndex] = source == null ? undefined : getValueByKind(source, rowIndex, sourceKind);
   }
 }
+function tryMergeArrowDictionaryColumn(batches, field, totalLength) {
+  if (totalLength <= 0) {
+    return null;
+  }
+  var mergedChunks = [];
+  var chunkEnds = [];
+  var running = 0;
+  for (var b = 0; b < batches.length; ++b) {
+    var col = batches[b].columns[field];
+    if (!col || !Array.isArray(col.data) || !col.data.length) {
+      return null;
+    }
+    var chunks = col.data;
+    var batchTotal = 0;
+    for (var c = 0; c < chunks.length; ++c) {
+      var chunk = chunks[c];
+      if (
+        !chunk
+        || !chunk.dictionary
+        || typeof chunk.dictionary.get !== 'function'
+        || typeof chunk.dictionary.length !== 'number'
+        || !isIntegerTypedArray(chunk.values)
+        || chunk.values.length < chunk.length
+        || !hasValidNullBitmap(chunk)
+      ) {
+        return null;
+      }
+      if (chunk.length > 0) {
+        mergedChunks.push(chunk);
+        running += chunk.length;
+        chunkEnds.push(running);
+        batchTotal += chunk.length;
+      }
+    }
+    if (batchTotal !== batches[b].length) {
+      return null;
+    }
+  }
+  if (!mergedChunks.length || running !== totalLength) {
+    return null;
+  }
+  return {
+    data: mergedChunks,
+    length: totalLength,
+    get: function(idx) {
+      if (idx < 0 || idx >= totalLength) return undefined;
+      var lo = 0;
+      var hi = chunkEnds.length - 1;
+      while (lo < hi) {
+        var mid = (lo + hi) >>> 1;
+        if (idx < chunkEnds[mid]) hi = mid;
+        else lo = mid + 1;
+      }
+      var targetChunk = mergedChunks[lo];
+      var localIdx = lo === 0 ? idx : idx - chunkEnds[lo - 1];
+      if (targetChunk.nullCount > 0) {
+        var bitIdx = (typeof targetChunk.offset === 'number' ? targetChunk.offset : 0) + localIdx;
+        if (!(targetChunk.nullBitmap[bitIdx >>> 3] & (1 << (bitIdx & 7)))) return null;
+      }
+      return targetChunk.dictionary.get(targetChunk.values[localIdx]);
+    }
+  };
+}
 function mergeProjectedBatches(batches) {
   if (!batches.length) {
     return null;
@@ -598,6 +661,8 @@ function mergeProjectedBatches(batches) {
   var fields = batches[0].fields.slice();
   var totalLength = 0;
   var columns = {};
+  var mergedZeroCopy = new Uint8Array(fields.length);
+  var copyCount = 0;
 
   for (var batchIndex = 0; batchIndex < batches.length; ++batchIndex) {
     totalLength += batches[batchIndex].length;
@@ -605,17 +670,27 @@ function mergeProjectedBatches(batches) {
 
   for (var fieldIndex = 0; fieldIndex < fields.length; ++fieldIndex) {
     var mergeField = fields[fieldIndex];
-    columns[mergeField] = allocateMergedColumnForBatches(batches, mergeField, totalLength);
+    var mergedDict = tryMergeArrowDictionaryColumn(batches, mergeField, totalLength);
+    if (mergedDict) {
+      columns[mergeField] = mergedDict;
+      mergedZeroCopy[fieldIndex] = 1;
+    } else {
+      columns[mergeField] = allocateMergedColumnForBatches(batches, mergeField, totalLength);
+      ++copyCount;
+    }
   }
 
-  var offset = 0;
-  for (batchIndex = 0; batchIndex < batches.length; ++batchIndex) {
-    var batch = batches[batchIndex];
-    for (fieldIndex = 0; fieldIndex < fields.length; ++fieldIndex) {
-      var field = fields[fieldIndex];
-      copyColumnValues(columns[field], offset, batch.columns[field], batch.length);
+  if (copyCount > 0) {
+    var offset = 0;
+    for (batchIndex = 0; batchIndex < batches.length; ++batchIndex) {
+      var batch = batches[batchIndex];
+      for (fieldIndex = 0; fieldIndex < fields.length; ++fieldIndex) {
+        if (mergedZeroCopy[fieldIndex]) continue;
+        var field = fields[fieldIndex];
+        copyColumnValues(columns[field], offset, batch.columns[field], batch.length);
+      }
+      offset += batch.length;
     }
-    offset += batch.length;
   }
 
   return {
@@ -911,6 +986,7 @@ function ensureRuntimeFromColumns(batchSpec) {
     },
     columns: batchSpec.columns,
     wasm: runtimeConfig.wasm,
+    wasmThreshold: runtimeConfig.wasmThreshold,
     dimensions: runtimeConfig.dimensions,
     groups: runtimeConfig.groups,
     kpis: runtimeConfig.kpis
@@ -926,6 +1002,7 @@ function ensureEmptyRuntime() {
   runtime = self.crossfilter.createDashboardRuntime({
     records: [],
     wasm: runtimeConfig.wasm,
+    wasmThreshold: runtimeConfig.wasmThreshold,
     dimensions: runtimeConfig.dimensions,
     groups: runtimeConfig.groups,
     kpis: runtimeConfig.kpis
@@ -961,8 +1038,15 @@ function progressPayload(status, extra) {
     runtime: runtime ? runtime.runtimeInfo() : {
       active: 'js',
       lastError: baseRuntimeInfo.lastError,
-      wasmEnabled: runtimeConfig ? runtimeConfig.wasm !== false : baseRuntimeInfo.wasmEnabled,
-      wasmSupported: baseRuntimeInfo.wasmSupported
+      simdSupported: baseRuntimeInfo.simdSupported,
+      wasmEnabled: runtimeConfig ? runtimeConfig.wasm !== false && runtimeConfig.wasm !== 'off' : baseRuntimeInfo.wasmEnabled,
+      wasmMode: runtimeConfig
+        ? (runtimeConfig.wasm === false || runtimeConfig.wasm === 'off' ? 'off' : (runtimeConfig.wasm === true || runtimeConfig.wasm === 'on' ? 'on' : 'auto'))
+        : baseRuntimeInfo.wasmMode,
+      wasmSupported: baseRuntimeInfo.wasmSupported,
+      wasmThreshold: runtimeConfig && typeof runtimeConfig.wasmThreshold === 'number'
+        ? Math.floor(runtimeConfig.wasmThreshold)
+        : baseRuntimeInfo.wasmThreshold
     },
     sources: cloneSourceProgressMap(sources),
     status: status,
@@ -1526,6 +1610,7 @@ self.onmessage = async function(event) {
             ? Math.floor(message.payload.batchCoalesceRows)
             : 65536,
           wasm: message.payload.wasm,
+          wasmThreshold: message.payload.wasmThreshold,
           dimensions: message.payload.dimensions,
           groups: message.payload.groups,
           kpis: message.payload.kpis,
@@ -1749,7 +1834,8 @@ export function createStreamingDashboardWorker(options) {
     batchCoalesceRows: options.batchCoalesceRows,
     maxRows: options.maxRows,
     maxBytes: options.maxBytes,
-    wasm: options.wasm !== false
+    wasm: options.wasm === undefined ? 'auto' : options.wasm,
+    wasmThreshold: options.wasmThreshold
   };
 
   if (!sources && options.arrowBuffer) {
