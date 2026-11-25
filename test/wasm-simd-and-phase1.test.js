@@ -1203,4 +1203,95 @@ describe("Phase 2 zero-copy WASM-SIMD engine (auto default & explicit overrides)
     expect(forcedOffRes.payload.runtime.wasmMode).toBe("off");
     expect(forcedOffRes.payload.runtime.active).toBe("js");
   });
+
+  it("matches JS exactly on 64-bit epoch-ms timestamps sharing high 32-bit IEEE-754 words (f64x2 SIMD opcodes)", () => {
+    // Regression test: packExactF64/packRangeF64 previously emitted f32x4.eq/ge/lt
+    // (0x41/0x46/0x43) instead of f64x2.eq/ge/lt (0x47/0x4c/0x49), comparing only
+    // the upper 32 bits of Float64 epoch-ms values (~17.5-minute quantization).
+    const baseMs = Date.parse("2026-11-24T15:00:00.000Z");
+    const minutes = 60;
+    const locations = 320; // 19,200 rows >= 16,384 wasm:'auto' threshold
+    const n = minutes * locations;
+    const ts = new Float64Array(n);
+    const loc = new Int32Array(n);
+    const qty = new Float64Array(n);
+    for (let m = 0; m < minutes; ++m) {
+      const t = baseMs + m * 60_000;
+      for (let l = 0; l < locations; ++l) {
+        const idx = m * locations + l;
+        ts[idx] = t;
+        loc[idx] = l;
+        qty[idx] = ((m + 1) * 1000 + l) / 100;
+      }
+    }
+
+    // 1. Direct WASM kernel verification for packRangeF64 and packExactF64
+    if (isWasmSimdSupported()) {
+      const engine = createWasmSimdEngine();
+      const hVals = engine.allocF64(n);
+      const hBits = engine.allocU32((n + 31) >>> 5);
+      hVals.view.set(ts);
+
+      const lo = Date.parse("2026-11-24T15:37:00.000Z");
+      const hi = Date.parse("2026-11-24T15:57:00.000Z");
+      const rangeMatched = engine.packRangeF64(hVals.ptr, hBits.ptr, n, lo, hi);
+      expect(rangeMatched).toBe(20 * locations);
+
+      const oneMinHi = Date.parse("2026-11-24T15:38:00.000Z");
+      const oneMinMatched = engine.packRangeF64(hVals.ptr, hBits.ptr, n, lo, oneMinHi);
+      expect(oneMinMatched).toBe(locations);
+
+      const exactMatched = engine.packExactF64(hVals.ptr, hBits.ptr, n, lo);
+      expect(exactMatched).toBe(locations);
+    }
+
+    // 2. End-to-end DashboardRuntime parity on the very first filter call (pre-Falcon)
+    const makeRt = (wasm) =>
+      crossfilter.createDashboardRuntime({
+        columns: { ts, loc, qty },
+        dimensions: ["ts", "loc"],
+        groups: [{ id: "byLoc", field: "loc", metrics: [{ id: "qty", op: "sum", field: "qty" }] }],
+        kpis: [{ id: "count", op: "count" }, { id: "qty", op: "sum", field: "qty" }],
+        wasm,
+      });
+
+    const jsRt = makeRt(false);
+    const autoRt = makeRt("auto");
+    const wasmRt = makeRt(true);
+
+    const lo = Date.parse("2026-11-24T15:37:00.000Z");
+    const hi = Date.parse("2026-11-24T15:57:00.000Z");
+
+    // First range filter (exercises packRangeF64 directly before Falcon brush engages)
+    jsRt.updateFilters({ ts: { type: "range", range: [lo, hi] } });
+    autoRt.updateFilters({ ts: { type: "range", range: [lo, hi] } });
+    wasmRt.updateFilters({ ts: { type: "range", range: [lo, hi] } });
+    expect(jsRt.snapshot().kpis.count).toBe(20 * locations);
+    assertSnapshotsEqual(jsRt.snapshot(), autoRt.snapshot(), "epoch-ms first range (auto)");
+    assertSnapshotsEqual(jsRt.snapshot(), wasmRt.snapshot(), "epoch-ms first range (wasm)");
+
+    // Fresh runtime: first single-minute exact filter (exercises packExactF64 directly)
+    const jsExact = makeRt(false);
+    const wasmExact = makeRt(true);
+    jsExact.updateFilters({ ts: { type: "exact", value: lo } });
+    wasmExact.updateFilters({ ts: { type: "exact", value: lo } });
+    expect(jsExact.snapshot().kpis.count).toBe(locations);
+    assertSnapshotsEqual(jsExact.snapshot(), wasmExact.snapshot(), "epoch-ms first exact (wasm)");
+
+    // Fresh runtime: 1-minute range [15:37, 15:38) where lo and hi share hi32
+    const jsOneMin = makeRt(false);
+    const wasmOneMin = makeRt(true);
+    jsOneMin.updateFilters({ ts: { type: "range", range: [lo, lo + 60_000] } });
+    wasmOneMin.updateFilters({ ts: { type: "range", range: [lo, lo + 60_000] } });
+    expect(jsOneMin.snapshot().kpis.count).toBe(locations);
+    assertSnapshotsEqual(jsOneMin.snapshot(), wasmOneMin.snapshot(), "epoch-ms 1-min range (wasm)");
+
+    jsRt.dispose();
+    autoRt.dispose();
+    wasmRt.dispose();
+    jsExact.dispose();
+    wasmExact.dispose();
+    jsOneMin.dispose();
+    wasmOneMin.dispose();
+  });
 });

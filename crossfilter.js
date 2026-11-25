@@ -1,4 +1,4 @@
-// https://github.com/smartdataHQ/crossfilter v3.3.0 Copyright 2026 Mike Bostock
+// https://github.com/smartdataHQ/crossfilter v3.3.1 Copyright 2026 Mike Bostock
 (function (global, factory) {
   typeof exports === 'object' && typeof module !== 'undefined' ? module.exports = factory() :
   typeof define === 'function' && define.amd ? define(factory) :
@@ -6054,7 +6054,7 @@
         pushBytes(b, emitGet(6));
         pushBytes(b, emitV128Load(3, chunk * 16));
         pushBytes(b, emitGet(11));
-        pushBytes(b, simdOp(0x41)); // f64x2.eq
+        pushBytes(b, simdOp(0x47)); // f64x2.eq
         pushBytes(b, simdOp(0xc4)); // i64x2.bitmask
         if (chunk > 0) {
           pushBytes(b, emitI32Const(chunk * 2));
@@ -6188,10 +6188,10 @@
         pushBytes(b, emitV128Load(3, chunk * 16));
         pushBytes(b, emitTee(15));
         pushBytes(b, emitGet(13));
-        pushBytes(b, simdOp(0x46)); // f64x2.ge
+        pushBytes(b, simdOp(0x4c)); // f64x2.ge
         pushBytes(b, emitGet(15));
         pushBytes(b, emitGet(14));
-        pushBytes(b, simdOp(0x43)); // f64x2.lt
+        pushBytes(b, simdOp(0x49)); // f64x2.lt
         pushBytes(b, simdOp(0x4e)); // v128.and
         pushBytes(b, simdOp(0xc4)); // i64x2.bitmask
         if (chunk > 0) {
@@ -22500,7 +22500,7 @@ self.onmessage = async function(event) {
         : 0x100000000;
   }
 
-  const version = "3.3.0";
+  const version = "3.3.1";
 
   crossfilter.version = version;
 

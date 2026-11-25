@@ -1,4 +1,4 @@
-// https://github.com/smartdataHQ/crossfilter v3.3.0 Copyright 2026 Mike Bostock
+// https://github.com/smartdataHQ/crossfilter v3.3.1 Copyright 2026 Mike Bostock
 'use strict';
 
 var array8 = arrayUntyped,
@@ -6050,7 +6050,7 @@ function buildPackExactF64(useSimd) {
       pushBytes(b, emitGet(6));
       pushBytes(b, emitV128Load(3, chunk * 16));
       pushBytes(b, emitGet(11));
-      pushBytes(b, simdOp(0x41)); // f64x2.eq
+      pushBytes(b, simdOp(0x47)); // f64x2.eq
       pushBytes(b, simdOp(0xc4)); // i64x2.bitmask
       if (chunk > 0) {
         pushBytes(b, emitI32Const(chunk * 2));
@@ -6184,10 +6184,10 @@ function buildPackRangeF64(useSimd) {
       pushBytes(b, emitV128Load(3, chunk * 16));
       pushBytes(b, emitTee(15));
       pushBytes(b, emitGet(13));
-      pushBytes(b, simdOp(0x46)); // f64x2.ge
+      pushBytes(b, simdOp(0x4c)); // f64x2.ge
       pushBytes(b, emitGet(15));
       pushBytes(b, emitGet(14));
-      pushBytes(b, simdOp(0x43)); // f64x2.lt
+      pushBytes(b, simdOp(0x49)); // f64x2.lt
       pushBytes(b, simdOp(0x4e)); // v128.and
       pushBytes(b, simdOp(0xc4)); // i64x2.bitmask
       if (chunk > 0) {
@@ -22496,7 +22496,7 @@ function capacity(w) {
       : 0x100000000;
 }
 
-const version = "3.3.0";
+const version = "3.3.1";
 
 crossfilter.version = version;
 

@@ -1,6 +1,6 @@
 {
   "name": "crossfilter3",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "description": "Fork of crossfilter2 adding zero-copy WASM-SIMD acceleration, Arrow streaming, declarative dashboard runtimes, and Web Worker support.",
   "license": "Apache-2.0",
   "keywords": [
