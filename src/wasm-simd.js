@@ -418,6 +418,9 @@ function buildPackBitmask128U32(useSimd) {
       pushBytes(b, emitGet(5));
       pushBytes(b, emitI32Load(k * 4));
       pushBytes(b, emitTee(9));
+      pushBytes(b, emitI32Const(128));
+      b.push(0x49, 0x04, I32); // if (c < 128u) -> i32
+      pushBytes(b, emitGet(9));
       pushBytes(b, emitI32Const(3));
       b.push(0x76); // c >>> 3
       pushBytes(b, emitI32Load8U(CTRL_BITMASK_BASE));
@@ -426,6 +429,9 @@ function buildPackBitmask128U32(useSimd) {
       b.push(0x71, 0x76); // byte >>> (c & 7)
       pushBytes(b, emitI32Const(1));
       b.push(0x71);
+      b.push(0x05); // else 0
+      pushBytes(b, emitI32Const(0));
+      b.push(0x0b); // end if
       if (k > 0) {
         pushBytes(b, emitI32Const(k));
         b.push(0x74, 0x72);
@@ -465,6 +471,9 @@ function buildPackBitmask128U32(useSimd) {
   b.push(0x74, 0x6a);
   pushBytes(b, emitI32Load(0));
   pushBytes(b, emitTee(9));
+  pushBytes(b, emitI32Const(128));
+  b.push(0x49, 0x04, I32); // if (c < 128u) -> i32
+  pushBytes(b, emitGet(9));
   pushBytes(b, emitI32Const(3));
   b.push(0x76);
   pushBytes(b, emitI32Load8U(CTRL_BITMASK_BASE));
@@ -473,6 +482,9 @@ function buildPackBitmask128U32(useSimd) {
   b.push(0x71, 0x76);
   pushBytes(b, emitI32Const(1));
   b.push(0x71);
+  b.push(0x05);
+  pushBytes(b, emitI32Const(0));
+  b.push(0x0b);
   pushBytes(b, emitGet(8));
   b.push(0x74);
   pushBytes(b, emitGet(6));
@@ -820,8 +832,8 @@ function buildCountPopFixed(numBitsets, useSimd) {
       pushBytes(b, simdOp(0x4e)); // v128.and
     }
     pushBytes(b, simdOp(0x62)); // i8x16.popcnt
-    pushBytes(b, simdOp(0x7c)); // i16x8.extadd_pairwise_i8x16_u
-    pushBytes(b, simdOp(0x7e)); // i32x4.extadd_pairwise_i16x8_u
+    pushBytes(b, simdOp(0x7d)); // i16x8.extadd_pairwise_i8x16_u
+    pushBytes(b, simdOp(0x7f)); // i32x4.extadd_pairwise_i16x8_u
     pushBytes(b, emitGet(vAccL));
     pushBytes(b, simdOp(0xae)); // i32x4.add
     pushBytes(b, emitSet(vAccL));
@@ -939,8 +951,8 @@ function buildCountPopN(useSimd) {
 
     pushBytes(b, emitGet(9));
     pushBytes(b, simdOp(0x62));
-    pushBytes(b, simdOp(0x7c));
-    pushBytes(b, simdOp(0x7e));
+    pushBytes(b, simdOp(0x7d));
+    pushBytes(b, simdOp(0x7f));
     pushBytes(b, emitGet(8));
     pushBytes(b, simdOp(0xae));
     pushBytes(b, emitSet(8));
@@ -2137,7 +2149,7 @@ function buildFalconBinArithF64() {
     pushBytes(b, emitGet(3));
     b.push(0xa1); // f64.sub
     pushBytes(b, emitGet(5));
-    b.push(0xa2, 0xaa); // f64.mul, i32.trunc_f64_s
+    b.push(0xa2, 0xfc, 0x02); // f64.mul, i32.trunc_sat_f64_s
     pushBytes(b, emitI32Const(1));
     b.push(0x6a);
     pushBytes(b, emitTee(13));

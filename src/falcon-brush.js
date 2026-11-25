@@ -458,6 +458,22 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
       }
     }
 
+    // If discrete mode would exceed MAX_CUBE_DOUBLES for an active group that fits
+    // within 256-bin continuous mode (e.g. 1,440 minutes x 828 brands), fall back to
+    // continuous 256-bin Falcon instead of silently dropping that group from Falcon.
+    if (!tooMany && uniqMap.size > CONTINUOUS_BINS) {
+      for (var ci = 0; ci < candidateInfos.length; ++ci) {
+        var cinfo = candidateInfos[ci];
+        if (!cinfo || !cinfo.plan) continue;
+        var discDoubles = (uniqMap.size + 1) * cinfo.slotCount * cinfo.plan.stride;
+        var contDoubles = (CONTINUOUS_BINS + 1) * cinfo.slotCount * cinfo.plan.stride;
+        if (discDoubles > MAX_CUBE_DOUBLES && contDoubles <= MAX_CUBE_DOUBLES) {
+          tooMany = true;
+          break;
+        }
+      }
+    }
+
     if (!tooMany) {
       binCount = uniqMap.size;
       sortedVals = new Float64Array(binCount);
@@ -498,7 +514,7 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
       var arithHi = fullSpan <= 2.5 * clipSpan ? sMax : p99;
       var arithSpan = arithHi - arithLo;
       var iqr = p75 - p25;
-      useArithBins = arithSpan > 0 && arithSpan < Infinity && (iqr * 10 >= arithSpan);
+      useArithBins = arithSpan > 0 && arithSpan < Infinity && Number.isFinite((CONTINUOUS_BINS - 2) / arithSpan) && (iqr * 10 >= arithSpan);
 
       var binCounts;
       if (useArithBins) {

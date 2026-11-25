@@ -1294,4 +1294,105 @@ describe("Phase 2 zero-copy WASM-SIMD engine (auto default & explicit overrides)
     jsOneMin.dispose();
     wasmOneMin.dispose();
   });
+
+  it("handles NaN/subnormal Falcon binning, slot-0 count SIMD layout, subset-flush Falcon priming, and discrete->continuous Falcon fallback", () => {
+    // 1. Direct WASM falconBinArithF64 must never trap on NaN
+    if (isWasmSimdSupported()) {
+      const engine = createWasmSimdEngine();
+      const hV = engine.allocF64(4);
+      const hB = engine.allocU16(4);
+      const hC = engine.allocU32(256);
+      const hMin = engine.allocF64(256);
+      const hMax = engine.allocF64(256);
+      hV.view.set([10, NaN, 20, 30]);
+      hC.view.fill(0);
+      hMin.view.fill(Infinity);
+      hMax.view.fill(-Infinity);
+      expect(() =>
+        engine.falconBinArithF64(hV.ptr, 0, 4, 0, 100, 254 / 100, 254, hB.ptr, hC.ptr, hMin.ptr, hMax.ptr),
+      ).not.toThrow();
+      expect(hB.view[1]).toBe(1);
+    }
+
+    // 2. Subset-flush Falcon priming (KPI-only read first, then individual group reads) +
+    //    slot-0 hidden __rows layout + minute-grain 828-brand discrete->continuous fallback +
+    //    createGroup/disposeGroup allRawGroups maintenance
+    const baseMs = Date.parse("2026-11-24T08:00:00.000Z");
+    const minutes = 600; // > 256 discrete bins -> discrete cube for 828 brands exceeds 4MB, 256-bin continuous fits!
+    const brandsPerMin = 40;
+    const totalBrands = 828;
+    const n = minutes * brandsPerMin; // 24,000 rows >= 16,384 wasm:'auto' threshold
+    const ts = new Float64Array(n);
+    const brand = new Uint32Array(n);
+    const loc = new Uint32Array(n);
+    const qty = new Float64Array(n);
+    const rev = new Float64Array(n);
+    for (let m = 0; m < minutes; ++m) {
+      const t = baseMs + m * 60_000;
+      for (let b = 0; b < brandsPerMin; ++b) {
+        const idx = m * brandsPerMin + b;
+        ts[idx] = t;
+        brand[idx] = (m * 7 + b * 19) % totalBrands;
+        loc[idx] = (m + b) % 33;
+        qty[idx] = (b % 5) + 1.25;
+        rev[idx] = qty[idx] * 100;
+      }
+    }
+
+    const opts = {
+      columns: { ts, brand, loc, qty, rev },
+      dimensions: ["ts", "brand", "loc"],
+      groups: [
+        { id: "byBrand", field: "brand", metrics: [{ id: "qty", op: "sum", field: "qty" }] },
+        { id: "byLoc", field: "loc", metrics: [{ id: "qty", op: "sum", field: "qty" }, { id: "rev", op: "sum", field: "rev" }] },
+      ],
+      kpis: [
+        { id: "count", op: "count" },
+        { id: "qty", op: "sum", field: "qty" },
+        { id: "rev", op: "sum", field: "rev" },
+      ],
+    };
+    const jsRt = crossfilter.createDashboardRuntime({ ...opts, wasm: false });
+    const wasmRt = crossfilter.createDashboardRuntime({ ...opts, wasm: true });
+
+    // Scrub 4 ranges reading KPIs first (groups: {}), then each group individually via groups()
+    const ranges = [
+      [baseMs + 60 * 60_000, baseMs + 120 * 60_000],
+      [baseMs + 100 * 60_000, baseMs + 180 * 60_000],
+      [baseMs + 250 * 60_000, baseMs + 310 * 60_000],
+      [baseMs + 400 * 60_000, baseMs + 420 * 60_000],
+    ];
+    for (let r = 0; r < ranges.length; ++r) {
+      const f = { ts: { type: "range", range: ranges[r] } };
+      jsRt.updateFilters(f);
+      wasmRt.updateFilters(f);
+      const jsKpi = jsRt.query({ snapshot: { groups: {} } }).snapshot.kpis;
+      const wKpi = wasmRt.query({ snapshot: { groups: {} } }).snapshot.kpis;
+      expect(wKpi.count).toBe(jsKpi.count);
+      expect(Math.abs(wKpi.qty - jsKpi.qty)).toBeLessThan(1e-6);
+      expect(Math.abs(wKpi.rev - jsKpi.rev)).toBeLessThan(1e-4);
+
+      const jsBrand = jsRt.groups({ groups: { byBrand: { limit: 15, sort: "desc", sortMetric: "qty" } } }).byBrand;
+      const wBrand = wasmRt.groups({ groups: { byBrand: { limit: 15, sort: "desc", sortMetric: "qty" } } }).byBrand;
+      expect(wBrand.entries).toEqual(jsBrand.entries);
+
+      const jsLoc = jsRt.groups({ groups: { byLoc: { limit: 15, sort: "desc", sortMetric: "rev" } } }).byLoc;
+      const wLoc = wasmRt.groups({ groups: { byLoc: { limit: 15, sort: "desc", sortMetric: "rev" } } }).byLoc;
+      expect(wLoc.entries).toEqual(jsLoc.entries);
+    }
+
+    // Dynamic createGroup + disposeGroup stays tracked in allRawGroups and matches JS even mid-Falcon brush
+    const dynSpec = { id: "dynLoc", field: "loc", metrics: [{ id: "qty", op: "sum", field: "qty" }] };
+    jsRt.createGroup(dynSpec);
+    const dynId = wasmRt.createGroup(dynSpec);
+    const jsDyn = jsRt.groups({ groups: { dynLoc: { limit: 15, sort: "desc", sortMetric: "qty" } } }).dynLoc;
+    const wDyn = wasmRt.groups({ groups: { dynLoc: { limit: 15, sort: "desc", sortMetric: "qty" } } }).dynLoc;
+    expect(wDyn.entries.length).toBe(15);
+    expect(wDyn.entries).toEqual(jsDyn.entries);
+    wasmRt.disposeGroup(dynId);
+    expect(wasmRt.groups().dynLoc).toBeUndefined();
+
+    jsRt.dispose();
+    wasmRt.dispose();
+  });
 });

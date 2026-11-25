@@ -1516,12 +1516,19 @@ export function createDashboardRuntime(crossfilter, options) {
     return typeof cf.runtimeInfo === "function" ? cf.runtimeInfo() : crossfilter.runtimeInfo();
   }
 
+  function rebuildAllRawGroups() {
+    allRawGroups = [];
+    for (var id in groupRuntimes) {
+      allRawGroups.push(groupRuntimes[id].rawGroup);
+    }
+  }
+
   function readGroups(groupQueries, skipFlush) {
     var groups = {};
 
     if (!groupQueries) {
-      if (!skipFlush && allRawGroups.length > 1 && typeof cf._flushGroups === "function") {
-        cf._flushGroups(allRawGroups, null);
+      if (!skipFlush && allRawGroups.length > 0 && typeof cf._flushGroups === "function") {
+        cf._flushGroups(allRawGroups, null, allRawGroups, kpiRuntime.rawGroup);
       }
       for (var groupId in groupRuntimes) {
         groups[groupId] = groupRuntimes[groupId].read();
@@ -1540,12 +1547,12 @@ export function createDashboardRuntime(crossfilter, options) {
       requestedIds.push(requestedGroupId);
     }
 
-    if (!skipFlush && requestedIds.length > 1 && typeof cf._flushGroups === "function") {
+    if (!skipFlush && requestedIds.length > 0 && typeof cf._flushGroups === "function") {
       var reqRaw = new Array(requestedIds.length);
       for (var ri = 0; ri < requestedIds.length; ++ri) {
         reqRaw[ri] = groupRuntimes[requestedIds[ri]].rawGroup;
       }
-      cf._flushGroups(reqRaw, null);
+      cf._flushGroups(reqRaw, null, allRawGroups, kpiRuntime.rawGroup);
     }
 
     for (var i = 0; i < requestedIds.length; ++i) {
@@ -1563,7 +1570,7 @@ export function createDashboardRuntime(crossfilter, options) {
 
     if (includeGroups && typeof cf._flushGroups === "function") {
       if (!groupQueries) {
-        cf._flushGroups(allRawGroups, kpiRuntime.rawGroup);
+        cf._flushGroups(allRawGroups, kpiRuntime.rawGroup, allRawGroups);
       } else {
         var reqRaw = [];
         for (var gId in groupQueries) {
@@ -1571,7 +1578,7 @@ export function createDashboardRuntime(crossfilter, options) {
             reqRaw.push(groupRuntimes[gId].rawGroup);
           }
         }
-        cf._flushGroups(reqRaw, kpiRuntime.rawGroup);
+        cf._flushGroups(reqRaw, kpiRuntime.rawGroup, allRawGroups);
       }
     }
 
@@ -1833,12 +1840,14 @@ export function createDashboardRuntime(crossfilter, options) {
       // the previous group usable, while successful replacement releases it.
       if (groupRuntimes[groupRuntime.id]) groupRuntimes[groupRuntime.id].dispose();
       groupRuntimes[groupRuntime.id] = groupRuntime;
+      rebuildAllRawGroups();
       return groupRuntime.id;
     },
     disposeGroup: function(id) {
       if (groupRuntimes[id]) {
         groupRuntimes[id].dispose();
         delete groupRuntimes[id];
+        rebuildAllRawGroups();
       }
     },
     query: function(request) {

@@ -29,6 +29,18 @@ export function compileMetricPlan(metricSpec) {
   primOff.fill(-1);
   secOff.fill(-1);
 
+  // Always reserve slot 0 for row count whenever any OP_COUNT metric exists in the plan.
+  // This guarantees the contiguous (count=0, sums=1..k) layout required by WASM f64x2 SIMD,
+  // specialized unrolled group loops, and KPI/group co-scan key sharing.
+  for (i = 0; i < count; ++i) {
+    op = metricSpec[i].op;
+    if (op === 'count' || (op !== 'sum' && op !== 'avg' && op !== 'avgNonZero' && op !== 'ratio')) {
+      countOffset = 0;
+      stride = 1;
+      break;
+    }
+  }
+
   function ensureSumField(fieldName) {
     if (sumOffByField[fieldName] !== undefined) {
       return sumOffByField[fieldName];
@@ -1953,7 +1965,7 @@ export function reduceMultiGroupsIndexed(targets, kpiBuffers, plan, getNumericCo
   var cols = resolveFastColumns(plan, getNumericColumn);
   if (!cols) {
     for (i = 0; i < total; ++i) {
-      reduceGroupedIndexed(targets[i].buffers, plan, getNumericColumn, targets[i].slotArr, rowIndexes, rowCount, delta, targets[i].slotCount, wasmEngine, rowIndexesHandle, targets[i].slotCache);
+      reduceGroupedIndexed(targets[i].buffers, plan, getNumericColumn, targets[i].slotArr, rowIndexes, rowCount, delta, targets[i].slotCount, wasmEngine, rowIndexesHandle, targets[i].slotCache, targets[i].slotLen);
     }
     if (kpiBuffers) {
       reduceScalarIndexed(kpiBuffers, plan, getNumericColumn, rowIndexes, rowCount, delta, rowIndexesHandle);

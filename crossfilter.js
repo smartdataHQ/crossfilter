@@ -1,4 +1,4 @@
-// https://github.com/smartdataHQ/crossfilter v3.3.1 Copyright 2026 Mike Bostock
+// https://github.com/smartdataHQ/crossfilter v3.3.2 Copyright 2026 Mike Bostock
 (function (global, factory) {
   typeof exports === 'object' && typeof module !== 'undefined' ? module.exports = factory() :
   typeof define === 'function' && define.amd ? define(factory) :
@@ -1230,6 +1230,18 @@
 
     primOff.fill(-1);
     secOff.fill(-1);
+
+    // Always reserve slot 0 for row count whenever any OP_COUNT metric exists in the plan.
+    // This guarantees the contiguous (count=0, sums=1..k) layout required by WASM f64x2 SIMD,
+    // specialized unrolled group loops, and KPI/group co-scan key sharing.
+    for (i = 0; i < count; ++i) {
+      op = metricSpec[i].op;
+      if (op === 'count' || (op !== 'sum' && op !== 'avg' && op !== 'avgNonZero' && op !== 'ratio')) {
+        countOffset = 0;
+        stride = 1;
+        break;
+      }
+    }
 
     function ensureSumField(fieldName) {
       if (sumOffByField[fieldName] !== undefined) {
@@ -3155,7 +3167,7 @@
     var cols = resolveFastColumns(plan, getNumericColumn);
     if (!cols) {
       for (i = 0; i < total; ++i) {
-        reduceGroupedIndexed(targets[i].buffers, plan, getNumericColumn, targets[i].slotArr, rowIndexes, rowCount, delta, targets[i].slotCount, wasmEngine, rowIndexesHandle, targets[i].slotCache);
+        reduceGroupedIndexed(targets[i].buffers, plan, getNumericColumn, targets[i].slotArr, rowIndexes, rowCount, delta, targets[i].slotCount, wasmEngine, rowIndexesHandle, targets[i].slotCache, targets[i].slotLen);
       }
       if (kpiBuffers) {
         reduceScalarIndexed(kpiBuffers, plan, getNumericColumn, rowIndexes, rowCount, delta, rowIndexesHandle);
@@ -4140,6 +4152,22 @@
         }
       }
 
+      // If discrete mode would exceed MAX_CUBE_DOUBLES for an active group that fits
+      // within 256-bin continuous mode (e.g. 1,440 minutes x 828 brands), fall back to
+      // continuous 256-bin Falcon instead of silently dropping that group from Falcon.
+      if (!tooMany && uniqMap.size > CONTINUOUS_BINS) {
+        for (var ci = 0; ci < candidateInfos.length; ++ci) {
+          var cinfo = candidateInfos[ci];
+          if (!cinfo || !cinfo.plan) continue;
+          var discDoubles = (uniqMap.size + 1) * cinfo.slotCount * cinfo.plan.stride;
+          var contDoubles = (CONTINUOUS_BINS + 1) * cinfo.slotCount * cinfo.plan.stride;
+          if (discDoubles > MAX_CUBE_DOUBLES && contDoubles <= MAX_CUBE_DOUBLES) {
+            tooMany = true;
+            break;
+          }
+        }
+      }
+
       if (!tooMany) {
         binCount = uniqMap.size;
         sortedVals = new Float64Array(binCount);
@@ -4180,7 +4208,7 @@
         var arithHi = fullSpan <= 2.5 * clipSpan ? sMax : p99;
         var arithSpan = arithHi - arithLo;
         var iqr = p75 - p25;
-        useArithBins = arithSpan > 0 && arithSpan < Infinity && (iqr * 10 >= arithSpan);
+        useArithBins = arithSpan > 0 && arithSpan < Infinity && Number.isFinite((CONTINUOUS_BINS - 2) / arithSpan) && (iqr * 10 >= arithSpan);
 
         var binCounts;
         if (useArithBins) {
@@ -5935,6 +5963,9 @@
         pushBytes(b, emitGet(5));
         pushBytes(b, emitI32Load(k * 4));
         pushBytes(b, emitTee(9));
+        pushBytes(b, emitI32Const(128));
+        b.push(0x49, 0x04, I32); // if (c < 128u) -> i32
+        pushBytes(b, emitGet(9));
         pushBytes(b, emitI32Const(3));
         b.push(0x76); // c >>> 3
         pushBytes(b, emitI32Load8U(CTRL_BITMASK_BASE));
@@ -5943,6 +5974,9 @@
         b.push(0x71, 0x76); // byte >>> (c & 7)
         pushBytes(b, emitI32Const(1));
         b.push(0x71);
+        b.push(0x05); // else 0
+        pushBytes(b, emitI32Const(0));
+        b.push(0x0b); // end if
         if (k > 0) {
           pushBytes(b, emitI32Const(k));
           b.push(0x74, 0x72);
@@ -5982,6 +6016,9 @@
     b.push(0x74, 0x6a);
     pushBytes(b, emitI32Load(0));
     pushBytes(b, emitTee(9));
+    pushBytes(b, emitI32Const(128));
+    b.push(0x49, 0x04, I32); // if (c < 128u) -> i32
+    pushBytes(b, emitGet(9));
     pushBytes(b, emitI32Const(3));
     b.push(0x76);
     pushBytes(b, emitI32Load8U(CTRL_BITMASK_BASE));
@@ -5990,6 +6027,9 @@
     b.push(0x71, 0x76);
     pushBytes(b, emitI32Const(1));
     b.push(0x71);
+    b.push(0x05);
+    pushBytes(b, emitI32Const(0));
+    b.push(0x0b);
     pushBytes(b, emitGet(8));
     b.push(0x74);
     pushBytes(b, emitGet(6));
@@ -6337,8 +6377,8 @@
         pushBytes(b, simdOp(0x4e)); // v128.and
       }
       pushBytes(b, simdOp(0x62)); // i8x16.popcnt
-      pushBytes(b, simdOp(0x7c)); // i16x8.extadd_pairwise_i8x16_u
-      pushBytes(b, simdOp(0x7e)); // i32x4.extadd_pairwise_i16x8_u
+      pushBytes(b, simdOp(0x7d)); // i16x8.extadd_pairwise_i8x16_u
+      pushBytes(b, simdOp(0x7f)); // i32x4.extadd_pairwise_i16x8_u
       pushBytes(b, emitGet(vAccL));
       pushBytes(b, simdOp(0xae)); // i32x4.add
       pushBytes(b, emitSet(vAccL));
@@ -6456,8 +6496,8 @@
 
       pushBytes(b, emitGet(9));
       pushBytes(b, simdOp(0x62));
-      pushBytes(b, simdOp(0x7c));
-      pushBytes(b, simdOp(0x7e));
+      pushBytes(b, simdOp(0x7d));
+      pushBytes(b, simdOp(0x7f));
       pushBytes(b, emitGet(8));
       pushBytes(b, simdOp(0xae));
       pushBytes(b, emitSet(8));
@@ -7654,7 +7694,7 @@
       pushBytes(b, emitGet(3));
       b.push(0xa1); // f64.sub
       pushBytes(b, emitGet(5));
-      b.push(0xa2, 0xaa); // f64.mul, i32.trunc_f64_s
+      b.push(0xa2, 0xfc, 0x02); // f64.mul, i32.trunc_sat_f64_s
       pushBytes(b, emitI32Const(1));
       b.push(0x6a);
       pushBytes(b, emitTee(13));
@@ -11264,12 +11304,19 @@
       return typeof cf.runtimeInfo === "function" ? cf.runtimeInfo() : crossfilter.runtimeInfo();
     }
 
+    function rebuildAllRawGroups() {
+      allRawGroups = [];
+      for (var id in groupRuntimes) {
+        allRawGroups.push(groupRuntimes[id].rawGroup);
+      }
+    }
+
     function readGroups(groupQueries, skipFlush) {
       var groups = {};
 
       if (!groupQueries) {
-        if (!skipFlush && allRawGroups.length > 1 && typeof cf._flushGroups === "function") {
-          cf._flushGroups(allRawGroups, null);
+        if (!skipFlush && allRawGroups.length > 0 && typeof cf._flushGroups === "function") {
+          cf._flushGroups(allRawGroups, null, allRawGroups, kpiRuntime.rawGroup);
         }
         for (var groupId in groupRuntimes) {
           groups[groupId] = groupRuntimes[groupId].read();
@@ -11288,12 +11335,12 @@
         requestedIds.push(requestedGroupId);
       }
 
-      if (!skipFlush && requestedIds.length > 1 && typeof cf._flushGroups === "function") {
+      if (!skipFlush && requestedIds.length > 0 && typeof cf._flushGroups === "function") {
         var reqRaw = new Array(requestedIds.length);
         for (var ri = 0; ri < requestedIds.length; ++ri) {
           reqRaw[ri] = groupRuntimes[requestedIds[ri]].rawGroup;
         }
-        cf._flushGroups(reqRaw, null);
+        cf._flushGroups(reqRaw, null, allRawGroups, kpiRuntime.rawGroup);
       }
 
       for (var i = 0; i < requestedIds.length; ++i) {
@@ -11311,7 +11358,7 @@
 
       if (includeGroups && typeof cf._flushGroups === "function") {
         if (!groupQueries) {
-          cf._flushGroups(allRawGroups, kpiRuntime.rawGroup);
+          cf._flushGroups(allRawGroups, kpiRuntime.rawGroup, allRawGroups);
         } else {
           var reqRaw = [];
           for (var gId in groupQueries) {
@@ -11319,7 +11366,7 @@
               reqRaw.push(groupRuntimes[gId].rawGroup);
             }
           }
-          cf._flushGroups(reqRaw, kpiRuntime.rawGroup);
+          cf._flushGroups(reqRaw, kpiRuntime.rawGroup, allRawGroups);
         }
       }
 
@@ -11581,12 +11628,14 @@
         // the previous group usable, while successful replacement releases it.
         if (groupRuntimes[groupRuntime.id]) groupRuntimes[groupRuntime.id].dispose();
         groupRuntimes[groupRuntime.id] = groupRuntime;
+        rebuildAllRawGroups();
         return groupRuntime.id;
       },
       disposeGroup: function(id) {
         if (groupRuntimes[id]) {
           groupRuntimes[id].dispose();
           delete groupRuntimes[id];
+          rebuildAllRawGroups();
         }
       },
       query: function(request) {
@@ -14453,7 +14502,7 @@ self.onmessage = async function(event) {
       return { handle: h, indices: dimActiveRowsBuf, length: count };
     }
 
-    function flushGroups(rawGroups, kpiGroup) {
+    function flushGroups(rawGroups, kpiGroup, primeGroups, primeKpi) {
       if (!n) return;
       var gLen = rawGroups ? rawGroups.length : 0;
       if (!gLen && !kpiGroup) return;
@@ -14474,8 +14523,33 @@ self.onmessage = async function(event) {
         }
         var falconKpi = (kpiInfo && !kpiInfo.unfiltered) ? kpiInfo : null;
         if (!brushFalcon && !brushBuildFailed && (falconTargets.length > 0 || falconKpi)) {
+          // Prime Falcon over all dashboard groups (and KPI) when supplied so a single-group
+          // or KPI-only first read does not permanently exclude peer groups from brushing.
+          var buildTargets = falconTargets;
+          if (primeGroups && primeGroups.length > falconTargets.length) {
+            buildTargets = [];
+            var seenPrime = new Set();
+            for (var pgi = 0; pgi < falconTargets.length; ++pgi) {
+              buildTargets.push(falconTargets[pgi]);
+              seenPrime.add(falconTargets[pgi].groupRef);
+            }
+            for (pgi = 0; pgi < primeGroups.length; ++pgi) {
+              var pg = primeGroups[pgi];
+              if (!pg || typeof pg._coScanInfo !== 'function') continue;
+              var pinfo = pg._coScanInfo();
+              if (pinfo && pinfo.usesGlobalActive && !seenPrime.has(pinfo.groupRef)) {
+                seenPrime.add(pinfo.groupRef);
+                buildTargets.push(pinfo);
+              }
+            }
+          }
+          var buildKpi = falconKpi;
+          if (!buildKpi && primeKpi && typeof primeKpi._coScanInfo === 'function') {
+            var pkInfo = primeKpi._coScanInfo();
+            if (pkInfo && !pkInfo.unfiltered) buildKpi = pkInfo;
+          }
           var baseRows = filterStore.hasOtherActive(brushDimSlot) ? collectZeroExceptRows(brushDimSlot) : null;
-          brushFalcon = createFalconBrushCache(brushDimSource(), baseRows, n, falconTargets, falconKpi, getNumericColumn, getActiveWasmEngine());
+          brushFalcon = createFalconBrushCache(brushDimSource(), baseRows, n, buildTargets, buildKpi, getNumericColumn, getActiveWasmEngine());
           if (!brushFalcon) {
             brushBuildFailed = true;
             brushActive = false;
@@ -22500,7 +22574,7 @@ self.onmessage = async function(event) {
         : 0x100000000;
   }
 
-  const version = "3.3.1";
+  const version = "3.3.2";
 
   crossfilter.version = version;
 

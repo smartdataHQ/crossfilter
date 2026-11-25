@@ -612,7 +612,7 @@ function crossfilter() {
     return { handle: h, indices: dimActiveRowsBuf, length: count };
   }
 
-  function flushGroups(rawGroups, kpiGroup) {
+  function flushGroups(rawGroups, kpiGroup, primeGroups, primeKpi) {
     if (!n) return;
     var gLen = rawGroups ? rawGroups.length : 0;
     if (!gLen && !kpiGroup) return;
@@ -633,8 +633,33 @@ function crossfilter() {
       }
       var falconKpi = (kpiInfo && !kpiInfo.unfiltered) ? kpiInfo : null;
       if (!brushFalcon && !brushBuildFailed && (falconTargets.length > 0 || falconKpi)) {
+        // Prime Falcon over all dashboard groups (and KPI) when supplied so a single-group
+        // or KPI-only first read does not permanently exclude peer groups from brushing.
+        var buildTargets = falconTargets;
+        if (primeGroups && primeGroups.length > falconTargets.length) {
+          buildTargets = [];
+          var seenPrime = new Set();
+          for (var pgi = 0; pgi < falconTargets.length; ++pgi) {
+            buildTargets.push(falconTargets[pgi]);
+            seenPrime.add(falconTargets[pgi].groupRef);
+          }
+          for (pgi = 0; pgi < primeGroups.length; ++pgi) {
+            var pg = primeGroups[pgi];
+            if (!pg || typeof pg._coScanInfo !== 'function') continue;
+            var pinfo = pg._coScanInfo();
+            if (pinfo && pinfo.usesGlobalActive && !seenPrime.has(pinfo.groupRef)) {
+              seenPrime.add(pinfo.groupRef);
+              buildTargets.push(pinfo);
+            }
+          }
+        }
+        var buildKpi = falconKpi;
+        if (!buildKpi && primeKpi && typeof primeKpi._coScanInfo === 'function') {
+          var pkInfo = primeKpi._coScanInfo();
+          if (pkInfo && !pkInfo.unfiltered) buildKpi = pkInfo;
+        }
         var baseRows = filterStore.hasOtherActive(brushDimSlot) ? collectZeroExceptRows(brushDimSlot) : null;
-        brushFalcon = createFalconBrushCache(brushDimSource(), baseRows, n, falconTargets, falconKpi, getNumericColumn, getActiveWasmEngine());
+        brushFalcon = createFalconBrushCache(brushDimSource(), baseRows, n, buildTargets, buildKpi, getNumericColumn, getActiveWasmEngine());
         if (!brushFalcon) {
           brushBuildFailed = true;
           brushActive = false;
