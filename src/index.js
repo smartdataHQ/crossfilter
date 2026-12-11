@@ -16,6 +16,7 @@ import {
   getColumnValue,
   getColumnarBatch,
   materializeColumnarRow,
+  numericStep,
   rowsFromColumns,
   rowsFromArrowTable
 } from './columnar.js';
@@ -2108,21 +2109,7 @@ function crossfilter() {
       }
 
       var range = max - min;
-      var step = 0;
-      if (range === 0) {
-        step = 1;
-      } else if (range <= 65536 && Math.floor(range) === range) {
-        step = 1;
-      } else if (range <= 65536 * 86400000 && Math.round(range / 86400000) * 86400000 === range) {
-        step = 86400000;
-      } else if (range <= 65536 * 3600000 && Math.round(range / 3600000) * 3600000 === range) {
-        step = 3600000;
-      } else if (range <= 65536 * 60000 && Math.round(range / 60000) * 60000 === range) {
-        step = 60000;
-      } else if (range <= 65536 * 1000 && range % 1000 === 0) {
-        step = 1000;
-      }
-
+      var step = numericStep(range, 65536);
       var c, codeCounts;
       if (step > 0) {
         var span = Math.round(range / step);

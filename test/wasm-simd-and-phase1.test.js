@@ -1389,6 +1389,29 @@ describe("Phase 2 zero-copy WASM-SIMD engine (auto default & explicit overrides)
     }
   });
 
+  it("keeps KPI-only brushes exact for gapped and irregular timestamps", () => {
+    const start = 1700000000000;
+    const amount = Float64Array.from({ length: 20000 }, (_, i) => i % 97);
+    for (const wasm of [false, true]) for (const offset of [0, 125]) {
+      const times = [0, 1000, 3000 + offset, 4000];
+      const ts = amount.map((_, i) => start + times[i % times.length]);
+      const rt = crossfilter.createDashboardRuntime({
+        columns: { ts, amount }, dimensions: ["ts"], wasm,
+        kpis: [{ id: "n", op: "count" }, { id: "sum", op: "sum", field: "amount" },
+          { id: "mean", op: "avg", field: "amount" }]
+      });
+      for (const [lo, hi] of [[0, 2000], [1000, 4001], [3001, 4000], [2000, 3000], [0, 5000]]) {
+        const filters = { ts: { type: "range", range: [start + lo, start + hi] } };
+        const snap = rt.query({ filters, snapshot: { groups: false } }).snapshot;
+        const selected = amount.filter((_, i) => ts[i] >= start + lo && ts[i] < start + hi);
+        const sum = selected.reduce((a, b) => a + b, 0);
+        expect(snap.groups).toEqual({});
+        expect(snap.kpis).toEqual({ n: selected.length, sum, mean: selected.length ? sum / selected.length : null });
+      }
+      rt.dispose();
+    }
+  });
+
   it("keeps adaptive Falcon bins exact on large charts with uniform and skewed filters", () => {
     const n = 150000, keys = 5000;
     const sku = Uint32Array.from({ length: n }, (_, i) => i % keys);

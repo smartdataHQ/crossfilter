@@ -3,6 +3,7 @@
 //   - 'discrete' mode (up to 2048 unique values): exact 0-boundary-row O(slots) prefix subtraction
 //   - 'continuous' mode (numeric): up to 256 arithmetic or quantile bins + exact CSR boundary rows
 
+import { numericStep } from './columnar.js';
 import {
   canPlanUseComplement,
   reduceGroupedIndexed,
@@ -33,6 +34,40 @@ function bisectLeftString(arr, len, target) {
     else hi = mid;
   }
   return lo;
+}
+
+function discreteNumericBins(col, values, rows, count, bins, limit) {
+  var range = col && col.hasBounds ? col.maxVal - col.minVal : Infinity;
+  var step = numericStep(range, limit - 1);
+  var i, v, code, sorted;
+  if (step && Math.abs(col.minVal) <= Number.MAX_SAFE_INTEGER && Math.abs(col.maxVal) <= Number.MAX_SAFE_INTEGER) {
+    sorted = new Float64Array(range / step + 1);
+    for (i = 0; i < sorted.length; ++i) sorted[i] = col.minVal + i * step;
+    for (i = 0; i < count; ++i) {
+      v = values[rows ? rows[i] : i];
+      code = Math.round((v - col.minVal) / step);
+      if (sorted[code] !== v) break;
+      bins[i] = code;
+    }
+    if (i === count) return sorted;
+  }
+
+  var codes = new Map();
+  for (i = 0; i < count; ++i) {
+    v = values[rows ? rows[i] : i];
+    code = codes.get(v);
+    if (code === undefined) {
+      if (codes.size >= limit) return null;
+      code = codes.size;
+      codes.set(v, code);
+    }
+    bins[i] = code;
+  }
+  sorted = Float64Array.from(codes.keys()).sort();
+  var ranks = new Uint16Array(codes.size);
+  for (i = 0; i < sorted.length; ++i) ranks[codes.get(sorted[i])] = i;
+  for (i = 0; i < count; ++i) bins[i] = ranks[bins[i]];
+  return sorted;
 }
 
 function findContinuousBin(splitters, splitCount, v) {
@@ -368,6 +403,7 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
   }
 
   if (lazyCodes) {
+    if (baseRows && baseRows.handle && baseRows.handle.alive) rowIndices = baseRows.handle.view;
     var codeLen = lazyCodeToValue.length;
     if (codeLen - 1 > MAX_DISCRETE_BINS) {
       cleanupAllBuild();
@@ -453,34 +489,11 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
     var continuousBins = Math.min(CONTINUOUS_BINS, discreteLimit);
     if (getRawVals) rawVals = getRawVals();
     if (baseRows && baseRows.handle && baseRows.handle.alive) rowIndices = baseRows.handle.view;
-    var uniqMap = new Map();
-    var tooMany = false;
-    for (j = 0; j < baseCount; ++j) {
-      row = rowIndices ? rowIndices[j] : j;
-      v = rawVals[row];
-      if (!uniqMap.has(v)) {
-        if (uniqMap.size >= discreteLimit) {
-          tooMany = true;
-          break;
-        }
-        uniqMap.set(v, 0);
-      }
-    }
-
-    if (!tooMany) {
-      binCount = uniqMap.size;
-      sortedVals = new Float64Array(binCount);
-      var ui = 0;
-      uniqMap.forEach(function(_, key) { sortedVals[ui++] = key; });
-      sortedVals.sort();
-      for (b = 0; b < binCount; ++b) uniqMap.set(sortedVals[b], b);
+    sortedVals = discreteNumericBins(rawCol, rawVals, rowIndices, baseCount, rowBins, discreteLimit);
+    if (sortedVals) {
+      binCount = sortedVals.length;
       prefixTotalCount = new Uint32Array(binCount + 1);
-      for (j = 0; j < baseCount; ++j) {
-        row = rowIndices ? rowIndices[j] : j;
-        b = uniqMap.get(rawVals[row]);
-        rowBins[j] = b;
-        prefixTotalCount[b + 1] += 1;
-      }
+      for (j = 0; j < baseCount; ++j) prefixTotalCount[rowBins[j] + 1] += 1;
       mode = 'discrete';
     } else {
       // Continuous histogram + CSR per-bin row lists.
@@ -725,6 +738,11 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
       };
       allocCubeEntry(kpiEntry, kpiDoubles);
       cubesByGroup.set(kpiInfo.groupRef, kpiEntry);
+      // The WASM cube kernel also accepts a KPI plan with zero chart targets.
+      if (wasm && kpiInfo.plan.canCoScan && !eligibleByPlan[kpiInfo.plan.coScanKey]) {
+        eligibleByPlan[kpiInfo.plan.coScanKey] = [];
+        planKeys.push(kpiInfo.plan.coScanKey);
+      }
     }
   }
 
@@ -769,7 +787,7 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
   for (var pki = 0; pki < planKeys.length; ++pki) {
     var pKey = planKeys[pki];
     var list = eligibleByPlan[pKey];
-    var plan = list[0].plan;
+    var plan = list.length ? list[0].plan : kpiEntry.plan;
     var matchKpiEntry = (!kpiBuilt && kpiEntry && kpiEntry.plan.coScanKey === pKey) ? kpiEntry : null;
     var pos = 0;
     var usedFused = false;
@@ -786,7 +804,7 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
         allSPtrs[wsi] = sp;
       }
       if (canWasmChunk) {
-        while (pos < list.length) {
+        do {
           var wChunk = list.length - pos;
           if (wChunk > 5) wChunk = 5;
           for (var wc = 0; wc < wChunk; ++wc) {
@@ -802,7 +820,7 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
             wColPtrs, wfLen, rowBinsHandle.ptr, rowIdxPtr, baseCount
           );
           pos += wChunk;
-        }
+        } while (pos < list.length);
         usedFused = true;
       }
     }
