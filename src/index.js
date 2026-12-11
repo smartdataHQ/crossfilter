@@ -190,11 +190,7 @@ function crossfilter() {
       batchedFilterResetPending = false,
       transientFilterDepth = 0,
       brushDimSlot = null,
-      brushSameDimCount = 0,
       brushActive = false,
-      brushQueryKind = null,
-      brushLo = 0,
-      brushHi = 0,
       brushDimSource = null,
       brushFalcon = null,
       brushBuildFailed = false;
@@ -208,9 +204,7 @@ function crossfilter() {
 
   function invalidateBrushState() {
     brushDimSlot = null;
-    brushSameDimCount = 0;
     brushActive = false;
-    brushQueryKind = null;
     brushDimSource = null;
     clearBrushFalcon();
     brushBuildFailed = false;
@@ -561,7 +555,7 @@ function crossfilter() {
     }
     if (activeCountDirty) {
       if (brushActive && brushFalcon && transientFilterDepth === 0) {
-        activeCountCached = brushFalcon.queryCount(brushQueryKind, brushLo, brushHi);
+        activeCountCached = brushFalcon.queryCount(brushDimSlot.brushKind, brushDimSlot.brushLo, brushDimSlot.brushHi);
       } else {
         activeCountCached = filterStore.countActive(null);
       }
@@ -666,7 +660,7 @@ function crossfilter() {
         }
       }
       if (brushFalcon && (falconTargets.length > 0 || falconKpi)) {
-        var fRes = brushFalcon.applyQueryBatch(brushQueryKind, brushLo, brushHi, falconTargets, falconKpi);
+        var fRes = brushFalcon.applyQueryBatch(brushDimSlot.brushKind, brushDimSlot.brushLo, brushDimSlot.brushHi, falconTargets, falconKpi);
         activeCountCached = fRes.totalCount;
         activeCountDirty = false;
         if (fRes.kpiApplied) kpiUsed = true;
@@ -3422,10 +3416,8 @@ function crossfilter() {
       if (!rawNumericState || lazyEncodedState || values) {
         return;
       }
-      if (brushDimSlot === dimSlot) {
-        filterStore.ensureSlotMaterialized(dimSlot);
-        invalidateBrushState();
-      }
+      filterStore.ensureSlotMaterialized(dimSlot);
+      if (brushDimSlot === dimSlot) invalidateBrushState();
       var len = existingLength === undefined ? n : existingLength;
       var oldRawState = rawNumericState;
       var hadMask = oldRawState.hasActiveFilterMask;
@@ -3607,10 +3599,8 @@ function crossfilter() {
     }
 
     function materializeLazyEncodedState() {
-      if (brushDimSlot === dimSlot) {
-        filterStore.ensureSlotMaterialized(dimSlot);
-        invalidateBrushState();
-      }
+      filterStore.ensureSlotMaterialized(dimSlot);
+      if (brushDimSlot === dimSlot) invalidateBrushState();
       if (rawNumericState && !values) {
         upgradeRawNumericToLazy(n);
       }
@@ -4421,8 +4411,8 @@ function crossfilter() {
     function materializeRawBrushBitset() {
       if (!rawNumericState || values) return;
       var vals = getRawNumericValues();
-      var writeMode = brushQueryKind === 'exact' ? 3 : 4;
-      var matched = filterStore.writePredicateNoDelta(dimSlot, writeMode, vals, brushLo, brushHi, rawNumericState.numCol || rawNumericState);
+      var writeMode = dimSlot.brushKind === 'exact' ? 3 : 4;
+      var matched = filterStore.writePredicateNoDelta(dimSlot, writeMode, vals, dimSlot.brushLo, dimSlot.brushHi, rawNumericState.numCol || rawNumericState);
       if (matched === n) {
         filterStore.deactivate(dimSlot);
         rawNumericState.hasActiveFilterMask = false;
@@ -4435,18 +4425,14 @@ function crossfilter() {
 
     function materializeLazyBrushBitset() {
       if (!lazyEncodedState || values) return;
-      var targetCodes = brushQueryKind === 'exact'
-        ? encodeLazyFilterValues([brushLo])
-        : computeLazyRangeCodes([brushLo, brushHi]);
+      var targetCodes = dimSlot.brushKind === 'exact'
+        ? encodeLazyFilterValues([dimSlot.brushLo])
+        : computeLazyRangeCodes([dimSlot.brushLo, dimSlot.brushHi]);
       if (!targetCodes) {
         filterStore.writePredicateNoDelta(dimSlot, 0, lazyEncodedState.codes, 0, 0, lazyEncodedState);
         lazyEncodedState.hasActiveFilterMask = true;
         lazyEncodedState.lastSelectedCount = 0;
         return;
-      }
-      if (brushQueryKind === 'range') {
-        lazyFilterTargetCodes = targetCodes;
-        lazyFilterTargetCodesVersion = lazyEncodedState.codeToValue.length;
       }
       var selCount = countLazySelectedRows(targetCodes);
       if (selCount === n) {
@@ -4480,10 +4466,8 @@ function crossfilter() {
       if (brushDimSlot !== dimSlot) {
         invalidateBrushState();
         brushDimSlot = dimSlot;
-        brushSameDimCount = 1;
         return false;
       }
-      brushSameDimCount += 1;
       if (brushBuildFailed) {
         return false;
       }
@@ -4495,9 +4479,10 @@ function crossfilter() {
       lo0 = 0;
       hi0 = 0;
       brushActive = true;
-      brushQueryKind = queryKind;
-      brushLo = lo;
-      brushHi = hi;
+      // Deferred masks can outlive the shared Falcon cache, including across appends.
+      dimSlot.brushKind = queryKind;
+      dimSlot.brushLo = lo;
+      dimSlot.brushHi = hi;
       brushDimSource = isRaw
         ? function() {
             return {
@@ -4592,10 +4577,8 @@ function crossfilter() {
 
     function filterIn(valuesToSelect) {
       ensureDeferredReady();
-      if (brushDimSlot === dimSlot) {
-        filterStore.ensureSlotMaterialized(dimSlot);
-        invalidateBrushState();
-      }
+      filterStore.ensureSlotMaterialized(dimSlot);
+      if (brushDimSlot === dimSlot) invalidateBrushState();
       lazyFilterTargetCodes = null;
       lazyFilterTargetCodesVersion = 0;
       if (rawNumericState && !values) {
@@ -4768,10 +4751,8 @@ function crossfilter() {
     // Filters this dimension using an arbitrary function.
     function filterFunction(f) {
       ensureDeferredReady();
-      if (brushDimSlot === dimSlot) {
-        filterStore.ensureSlotMaterialized(dimSlot);
-        invalidateBrushState();
-      }
+      filterStore.ensureSlotMaterialized(dimSlot);
+      if (brushDimSlot === dimSlot) invalidateBrushState();
       lazyFilterTargetCodes = null;
       lazyFilterTargetCodesVersion = 0;
       if ((rawNumericState || lazyEncodedState) && !values) {
@@ -7399,7 +7380,7 @@ function crossfilter() {
                 slotArr: slotArr,
                 slotCount: slotCount
               };
-              brushFalcon.applyQuerySingle(brushQueryKind, brushLo, brushHi, singleInfo);
+              brushFalcon.applyQuerySingle(brushDimSlot.brushKind, brushDimSlot.brushLo, brushDimSlot.brushHi, singleInfo);
             } else {
               var mActCnt = !dimSlot.active ? filteredCount() : filterStore.countActive(dimSlot);
               if (mActCnt === 0) {
@@ -7486,7 +7467,7 @@ function crossfilter() {
                   slotArr: slotArr,
                   slotCount: totalSlots
                 };
-                brushFalcon.applyQuerySingle(brushQueryKind, brushLo, brushHi, splitSingleInfo);
+                brushFalcon.applyQuerySingle(brushDimSlot.brushKind, brushDimSlot.brushLo, brushDimSlot.brushHi, splitSingleInfo);
               } else {
                 var sdActCnt = !dimSlot.active ? filteredCount() : filterStore.countActive(dimSlot);
                 if (sdActCnt === 0) {
@@ -8219,7 +8200,7 @@ function crossfilter() {
             slotArr: null,
             slotCount: 1
           };
-          brushFalcon.applyQuerySingle(brushQueryKind, brushLo, brushHi, kpiSingle);
+          brushFalcon.applyQuerySingle(brushDimSlot.brushKind, brushDimSlot.brushLo, brushDimSlot.brushHi, kpiSingle);
         } else {
           var sActCnt = filteredCount();
           if (sActCnt === 0) {

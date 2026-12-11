@@ -1295,6 +1295,30 @@ describe("Phase 2 zero-copy WASM-SIMD engine (auto default & explicit overrides)
     wasmOneMin.dispose();
   });
 
+  it("keeps deferred exact selections through appends, intersections and pruning", () => {
+    const y = Uint32Array.from({ length: 20000 }, (_, i) => i % 5);
+    for (const wasm of [false, true]) {
+      for (const x of [y.map((_, i) => i % 4), Array.from(y, (_, i) => "x" + (i % 4))]) {
+        const rt = crossfilter.createDashboardRuntime({
+          columns: { x, y }, dimensions: ["x", "y"], kpis: [{ id: "n", op: "count" }], wasm
+        });
+        const select = i => ({ x: { type: "exact", value: x[i] } });
+        rt.snapshot(select(0));
+        expect(rt.snapshot(select(1)).kpis.n).toBe(5000);
+        rt.appendColumns({ x: x.slice(1, 2), y: y.slice(1, 2) });
+        expect(rt.rowCount()).toBe(5001);
+
+        rt.snapshot(select(2));
+        rt.snapshot(select(1));
+        rt.updateFilters({ ...select(1), y: { type: "exact", value: 1 } });
+        expect(rt.snapshot().kpis.n).toBe(1001);
+        expect(rt.removeFiltered("excluded")).toBe(1001);
+        expect(rt.rows({ fields: ["x", "y"], limit: 1 })).toEqual([{ x: x[1], y: 1 }]);
+        rt.dispose();
+      }
+    }
+  });
+
   it("handles NaN/subnormal Falcon binning, slot-0 count SIMD layout, subset-flush Falcon priming, and discrete->continuous Falcon fallback", () => {
     // 1. Direct WASM falconBinArithF64 must never trap on NaN
     if (isWasmSimdSupported()) {
