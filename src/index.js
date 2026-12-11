@@ -636,6 +636,7 @@ function crossfilter() {
             var pinfo = pg._coScanInfo();
             if (pinfo && pinfo.usesGlobalActive && !seenPrime.has(pinfo.groupRef)) {
               seenPrime.add(pinfo.groupRef);
+              pinfo.primeOnly = true;
               buildTargets.push(pinfo);
             }
           }

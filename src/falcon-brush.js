@@ -1,7 +1,7 @@
 // Falcon-style active-dimension prefix-sum brush cache.
 // Supports both:
-//   - 'discrete' mode (<= 2048 unique values): exact 0-boundary-row O(slots) prefix subtraction
-//   - 'continuous' mode (> 2048 unique numeric values): exact 256-bin quantile splitters + CSR boundary rows
+//   - 'discrete' mode (up to 2048 unique values): exact 0-boundary-row O(slots) prefix subtraction
+//   - 'continuous' mode (numeric): up to 256 arithmetic or quantile bins + exact CSR boundary rows
 
 import {
   canPlanUseComplement,
@@ -441,36 +441,29 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
     }
     mode = 'discrete';
   } else if (rawVals) {
+    var discreteLimit = MAX_DISCRETE_BINS;
+    for (var ci = 0; ci < candidateInfos.length; ++ci) {
+      var cinfo = candidateInfos[ci];
+      if (!cinfo || !cinfo.plan) continue;
+      var fits = Math.floor(MAX_CUBE_DOUBLES / (cinfo.slotCount * cinfo.plan.stride)) - 1;
+      // Coarser bins only pay for large scans of a requested chart.
+      if (fits < 16 || (fits < CONTINUOUS_BINS && (cinfo.primeOnly || baseCount < 131072))) continue;
+      if (fits < discreteLimit && canPlanUseComplement(cinfo.plan, getNumericColumn)) discreteLimit = fits;
+    }
+    var continuousBins = Math.min(CONTINUOUS_BINS, discreteLimit);
     if (getRawVals) rawVals = getRawVals();
     if (baseRows && baseRows.handle && baseRows.handle.alive) rowIndices = baseRows.handle.view;
-    // Probe uniqueness up to MAX_DISCRETE_BINS
     var uniqMap = new Map();
     var tooMany = false;
     for (j = 0; j < baseCount; ++j) {
       row = rowIndices ? rowIndices[j] : j;
       v = rawVals[row];
       if (!uniqMap.has(v)) {
-        if (uniqMap.size >= MAX_DISCRETE_BINS) {
+        if (uniqMap.size >= discreteLimit) {
           tooMany = true;
           break;
         }
         uniqMap.set(v, 0);
-      }
-    }
-
-    // If discrete mode would exceed MAX_CUBE_DOUBLES for an active group that fits
-    // within 256-bin continuous mode (e.g. 1,440 minutes x 828 brands), fall back to
-    // continuous 256-bin Falcon instead of silently dropping that group from Falcon.
-    if (!tooMany && uniqMap.size > CONTINUOUS_BINS) {
-      for (var ci = 0; ci < candidateInfos.length; ++ci) {
-        var cinfo = candidateInfos[ci];
-        if (!cinfo || !cinfo.plan) continue;
-        var discDoubles = (uniqMap.size + 1) * cinfo.slotCount * cinfo.plan.stride;
-        var contDoubles = (CONTINUOUS_BINS + 1) * cinfo.slotCount * cinfo.plan.stride;
-        if (discDoubles > MAX_CUBE_DOUBLES && contDoubles <= MAX_CUBE_DOUBLES) {
-          tooMany = true;
-          break;
-        }
       }
     }
 
@@ -490,7 +483,7 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
       }
       mode = 'discrete';
     } else {
-      // Continuous 256-bin histogram + CSR per-bin row lists.
+      // Continuous histogram + CSR per-bin row lists.
       var sampleSize = baseCount < 2048 ? baseCount : 2048;
       var sample = new Float64Array(sampleSize);
       var step = baseCount / sampleSize;
@@ -514,22 +507,22 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
       var arithHi = fullSpan <= 2.5 * clipSpan ? sMax : p99;
       var arithSpan = arithHi - arithLo;
       var iqr = p75 - p25;
-      useArithBins = arithSpan > 0 && arithSpan < Infinity && Number.isFinite((CONTINUOUS_BINS - 2) / arithSpan) && (iqr * 10 >= arithSpan);
+      useArithBins = arithSpan > 0 && arithSpan < Infinity && Number.isFinite((continuousBins - 2) / arithSpan) && (iqr * 10 >= arithSpan);
 
       var binCounts;
       if (useArithBins) {
         arithOrigin = arithLo;
         arithLimit = arithHi;
-        arithScale = (CONTINUOUS_BINS - 2) / arithSpan;
-        binCount = CONTINUOUS_BINS;
+        arithScale = (continuousBins - 2) / arithSpan;
+        binCount = continuousBins;
         binMin = new Float64Array(binCount);
         binMax = new Float64Array(binCount);
         binMin.fill(Infinity);
         binMax.fill(-Infinity);
         binCounts = new Uint32Array(binCount);
         prefixTotalCount = new Uint32Array(binCount + 1);
-        var aHiBin = CONTINUOUS_BINS - 1;
-        var aMaxMid = CONTINUOUS_BINS - 2;
+        var aHiBin = continuousBins - 1;
+        var aMaxMid = continuousBins - 2;
 
         var arithWasmDone = false;
         if (wasm && rowBinsHandle && rowBinsHandle.alive && rowIdxPtr >= 0 && rawCol) {
@@ -593,8 +586,8 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
         }
       } else {
         var rawSplits = [];
-        for (b = 1; b < CONTINUOUS_BINS; ++b) {
-          var sp = sample[Math.floor((b * sampleSize) / CONTINUOUS_BINS)];
+        for (b = 1; b < continuousBins; ++b) {
+          var sp = sample[Math.floor((b * sampleSize) / continuousBins)];
           if (rawSplits.length === 0 || sp > rawSplits[rawSplits.length - 1]) {
             rawSplits.push(sp);
           }

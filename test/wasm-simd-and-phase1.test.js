@@ -1389,6 +1389,36 @@ describe("Phase 2 zero-copy WASM-SIMD engine (auto default & explicit overrides)
     }
   });
 
+  it("keeps adaptive Falcon bins exact on large charts with uniform and skewed filters", () => {
+    const n = 150000, keys = 5000;
+    const sku = Uint32Array.from({ length: n }, (_, i) => i % keys);
+    const amount = Float64Array.from(sku, (_, i) => i % 97);
+    const metrics = [{ id: "count", op: "count" }, { id: "sum", op: "sum", field: "amount" }];
+    for (const wasm of [false, true]) for (const power of [1, 12]) {
+      const x = Float64Array.from(sku, (_, i) => (i / n) ** power);
+      const rt = crossfilter.createDashboardRuntime({
+        columns: { x, sku, amount }, dimensions: ["x"], wasm,
+        kpis: metrics, groups: [{ id: "sku", field: "sku", metrics }]
+      });
+      for (const range of [[0, 0.1], [0.00001, 0.87], [0.5, 0.51], [0.999, 1], [1, 1]]) {
+        const snap = rt.snapshot({ x: { type: "range", range } });
+        const expected = new Float64Array(keys);
+        let count = 0;
+        for (let i = 0; i < n; i++) {
+          if (x[i] >= range[0] && x[i] < range[1]) {
+            expected[sku[i]] += amount[i];
+            count++;
+          }
+        }
+        expect(snap.kpis.count).toBe(count);
+        expect(rt.rowCount()).toBe(count);
+        expect(snap.groups.sku.every(row => row.value.sum === expected[row.key])).toBe(true);
+        expect(snap.groups.sku.length).toBe(keys);
+      }
+      rt.dispose();
+    }
+  });
+
   it("handles NaN/subnormal Falcon binning, slot-0 count SIMD layout, subset-flush Falcon priming, and discrete->continuous Falcon fallback", () => {
     // 1. Direct WASM falconBinArithF64 must never trap on NaN
     if (isWasmSimdSupported()) {
