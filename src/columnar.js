@@ -2,16 +2,6 @@ export const COLUMNAR_BATCH_KEY = typeof Symbol !== "undefined"
   ? Symbol.for("crossfilter3.columnarBatch")
   : "__crossfilter3ColumnarBatch__";
 
-// Candidate spacing only. Callers verify every value before using the dense layout.
-export function numericStep(range, maxSpan) {
-  if (range <= maxSpan && Number.isInteger(range)) return 1;
-  if (range <= maxSpan * 86400000 && range % 86400000 === 0) return 86400000;
-  if (range <= maxSpan * 3600000 && range % 3600000 === 0) return 3600000;
-  if (range <= maxSpan * 60000 && range % 60000 === 0) return 60000;
-  if (range <= maxSpan * 1000 && range % 1000 === 0) return 1000;
-  return 0;
-}
-
 function isArrayIndex(prop) {
   if (typeof prop === "symbol") {
     return false;

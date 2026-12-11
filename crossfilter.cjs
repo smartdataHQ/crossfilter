@@ -1,4 +1,4 @@
-// https://github.com/smartdataHQ/crossfilter v3.3.2 Copyright 2026 Mike Bostock
+// https://github.com/smartdataHQ/crossfilter v3.3.3 Copyright 2026 Mike Bostock
 'use strict';
 
 var array8 = arrayUntyped,
@@ -45,6 +45,16 @@ function arrayLengthenUntyped(array, length) {
 function arrayWidenUntyped(array, width) {
   if (width > 32) throw new Error("invalid array width!");
   return array;
+}
+
+// Candidate spacing only. Callers verify every value before using the dense layout.
+function numericStep(range, maxSpan) {
+  if (range <= maxSpan && Number.isInteger(range)) return 1;
+  if (range <= maxSpan * 86400000 && range % 86400000 === 0) return 86400000;
+  if (range <= maxSpan * 3600000 && range % 3600000 === 0) return 3600000;
+  if (range <= maxSpan * 60000 && range % 60000 === 0) return 60000;
+  if (range <= maxSpan * 1000 && range % 1000 === 0) return 1000;
+  return 0;
 }
 
 var xfilterArray = {
@@ -722,6 +732,33 @@ function createFilterBitsetStore(getWasmEngine, getExistingWasmEngine) {
     return extractClzN(scratchBitsets, otherCount, wordCount, out);
   }
 
+  // A small page need not allocate or fill a row index for the entire dataset.
+  function activePage(skip, limit, reverse) {
+    ensureMaterialized(null);
+    if (!active.length) return null;
+    var rows = [];
+    for (var w = reverse ? wordCount - 1 : 0; w >= 0 && w < wordCount; w += reverse ? -1 : 1) {
+      var bits = active[0].bitset[w];
+      for (var i = 1; bits && i < active.length; ++i) bits &= active[i].bitset[w];
+      if (!bits) continue;
+      if (skip) {
+        var count = popcount32(bits);
+        if (skip >= count) {
+          skip -= count;
+          continue;
+        }
+      }
+      while (bits) {
+        var bit = 31 - Math.clz32(reverse ? bits : bits & -bits);
+        bits ^= 1 << bit;
+        if (skip) --skip;
+        else rows.push(w * 32 + bit);
+        if (rows.length === limit) return rows;
+      }
+    }
+    return rows;
+  }
+
   // Writes excluded row indices to `out` and returns excluded count (0 if no active filters).
   function extractExcluded(out, ignoreSlot, outHandle) {
     ensureMaterialized(ignoreSlot);
@@ -1164,6 +1201,7 @@ function createFilterBitsetStore(getWasmEngine, getExistingWasmEngine) {
     activateAllOnes: activateAllOnes,
     activateForOverwrite: activateForOverwrite,
     active: active,
+    activePage: activePage,
     allocSlot: allocSlot,
     clearDirty: clearDirty,
     clearSlotWithDeltas: clearSlotWithDeltas,
@@ -3725,6 +3763,40 @@ function bisectLeftString(arr, len, target) {
   return lo;
 }
 
+function discreteNumericBins(col, values, rows, count, bins, limit) {
+  var range = col && col.hasBounds ? col.maxVal - col.minVal : Infinity;
+  var step = numericStep(range, limit - 1);
+  var i, v, code, sorted;
+  if (step && Math.abs(col.minVal) <= Number.MAX_SAFE_INTEGER && Math.abs(col.maxVal) <= Number.MAX_SAFE_INTEGER) {
+    sorted = new Float64Array(range / step + 1);
+    for (i = 0; i < sorted.length; ++i) sorted[i] = col.minVal + i * step;
+    for (i = 0; i < count; ++i) {
+      v = values[rows ? rows[i] : i];
+      code = Math.round((v - col.minVal) / step);
+      if (sorted[code] !== v) break;
+      bins[i] = code;
+    }
+    if (i === count) return sorted;
+  }
+
+  var codes = new Map();
+  for (i = 0; i < count; ++i) {
+    v = values[rows ? rows[i] : i];
+    code = codes.get(v);
+    if (code === undefined) {
+      if (codes.size >= limit) return null;
+      code = codes.size;
+      codes.set(v, code);
+    }
+    bins[i] = code;
+  }
+  sorted = Float64Array.from(codes.keys()).sort();
+  var ranks = new Uint16Array(codes.size);
+  for (i = 0; i < sorted.length; ++i) ranks[codes.get(sorted[i])] = i;
+  for (i = 0; i < count; ++i) bins[i] = ranks[bins[i]];
+  return sorted;
+}
+
 function findContinuousBin(splitters, splitCount, v) {
   var lo = 0, hi = splitCount, mid;
   while (lo < hi) {
@@ -4058,6 +4130,7 @@ function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, kpiInfo,
   }
 
   if (lazyCodes) {
+    if (baseRows && baseRows.handle && baseRows.handle.alive) rowIndices = baseRows.handle.view;
     var codeLen = lazyCodeToValue.length;
     if (codeLen - 1 > MAX_DISCRETE_BINS) {
       cleanupAllBuild();
@@ -4131,56 +4204,26 @@ function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, kpiInfo,
     }
     mode = 'discrete';
   } else if (rawVals) {
+    var discreteLimit = MAX_DISCRETE_BINS;
+    for (var candidate = 0; candidate < candidateInfos.length; ++candidate) {
+      var cinfo = candidateInfos[candidate];
+      if (!cinfo || !cinfo.plan) continue;
+      var fits = Math.floor(MAX_CUBE_DOUBLES / (cinfo.slotCount * cinfo.plan.stride)) - 1;
+      // Coarser bins only pay for large scans of a requested chart.
+      if (fits < 16 || (fits < CONTINUOUS_BINS && (cinfo.primeOnly || baseCount < 131072))) continue;
+      if (fits < discreteLimit && canPlanUseComplement(cinfo.plan, getNumericColumn)) discreteLimit = fits;
+    }
+    var continuousBins = Math.min(CONTINUOUS_BINS, discreteLimit);
     if (getRawVals) rawVals = getRawVals();
     if (baseRows && baseRows.handle && baseRows.handle.alive) rowIndices = baseRows.handle.view;
-    // Probe uniqueness up to MAX_DISCRETE_BINS
-    var uniqMap = new Map();
-    var tooMany = false;
-    for (j = 0; j < baseCount; ++j) {
-      row = rowIndices ? rowIndices[j] : j;
-      v = rawVals[row];
-      if (!uniqMap.has(v)) {
-        if (uniqMap.size >= MAX_DISCRETE_BINS) {
-          tooMany = true;
-          break;
-        }
-        uniqMap.set(v, 0);
-      }
-    }
-
-    // If discrete mode would exceed MAX_CUBE_DOUBLES for an active group that fits
-    // within 256-bin continuous mode (e.g. 1,440 minutes x 828 brands), fall back to
-    // continuous 256-bin Falcon instead of silently dropping that group from Falcon.
-    if (!tooMany && uniqMap.size > CONTINUOUS_BINS) {
-      for (var ci = 0; ci < candidateInfos.length; ++ci) {
-        var cinfo = candidateInfos[ci];
-        if (!cinfo || !cinfo.plan) continue;
-        var discDoubles = (uniqMap.size + 1) * cinfo.slotCount * cinfo.plan.stride;
-        var contDoubles = (CONTINUOUS_BINS + 1) * cinfo.slotCount * cinfo.plan.stride;
-        if (discDoubles > MAX_CUBE_DOUBLES && contDoubles <= MAX_CUBE_DOUBLES) {
-          tooMany = true;
-          break;
-        }
-      }
-    }
-
-    if (!tooMany) {
-      binCount = uniqMap.size;
-      sortedVals = new Float64Array(binCount);
-      var ui = 0;
-      uniqMap.forEach(function(_, key) { sortedVals[ui++] = key; });
-      sortedVals.sort();
-      for (b = 0; b < binCount; ++b) uniqMap.set(sortedVals[b], b);
+    sortedVals = discreteNumericBins(rawCol, rawVals, rowIndices, baseCount, rowBins, discreteLimit);
+    if (sortedVals) {
+      binCount = sortedVals.length;
       prefixTotalCount = new Uint32Array(binCount + 1);
-      for (j = 0; j < baseCount; ++j) {
-        row = rowIndices ? rowIndices[j] : j;
-        b = uniqMap.get(rawVals[row]);
-        rowBins[j] = b;
-        prefixTotalCount[b + 1] += 1;
-      }
+      for (j = 0; j < baseCount; ++j) prefixTotalCount[rowBins[j] + 1] += 1;
       mode = 'discrete';
     } else {
-      // Continuous 256-bin histogram + CSR per-bin row lists.
+      // Continuous histogram + CSR per-bin row lists.
       var sampleSize = baseCount < 2048 ? baseCount : 2048;
       var sample = new Float64Array(sampleSize);
       var step = baseCount / sampleSize;
@@ -4204,22 +4247,22 @@ function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, kpiInfo,
       var arithHi = fullSpan <= 2.5 * clipSpan ? sMax : p99;
       var arithSpan = arithHi - arithLo;
       var iqr = p75 - p25;
-      useArithBins = arithSpan > 0 && arithSpan < Infinity && Number.isFinite((CONTINUOUS_BINS - 2) / arithSpan) && (iqr * 10 >= arithSpan);
+      useArithBins = arithSpan > 0 && arithSpan < Infinity && Number.isFinite((continuousBins - 2) / arithSpan) && (iqr * 10 >= arithSpan);
 
       var binCounts;
       if (useArithBins) {
         arithOrigin = arithLo;
         arithLimit = arithHi;
-        arithScale = (CONTINUOUS_BINS - 2) / arithSpan;
-        binCount = CONTINUOUS_BINS;
+        arithScale = (continuousBins - 2) / arithSpan;
+        binCount = continuousBins;
         binMin = new Float64Array(binCount);
         binMax = new Float64Array(binCount);
         binMin.fill(Infinity);
         binMax.fill(-Infinity);
         binCounts = new Uint32Array(binCount);
         prefixTotalCount = new Uint32Array(binCount + 1);
-        var aHiBin = CONTINUOUS_BINS - 1;
-        var aMaxMid = CONTINUOUS_BINS - 2;
+        var aHiBin = continuousBins - 1;
+        var aMaxMid = continuousBins - 2;
 
         var arithWasmDone = false;
         if (wasm && rowBinsHandle && rowBinsHandle.alive && rowIdxPtr >= 0 && rawCol) {
@@ -4283,10 +4326,10 @@ function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, kpiInfo,
         }
       } else {
         var rawSplits = [];
-        for (b = 1; b < CONTINUOUS_BINS; ++b) {
-          var sp = sample[Math.floor((b * sampleSize) / CONTINUOUS_BINS)];
-          if (rawSplits.length === 0 || sp > rawSplits[rawSplits.length - 1]) {
-            rawSplits.push(sp);
+        for (b = 1; b < continuousBins; ++b) {
+          var split = sample[Math.floor((b * sampleSize) / continuousBins)];
+          if (rawSplits.length === 0 || split > rawSplits[rawSplits.length - 1]) {
+            rawSplits.push(split);
           }
         }
         var splitCount = rawSplits.length;
@@ -4422,6 +4465,11 @@ function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, kpiInfo,
       };
       allocCubeEntry(kpiEntry, kpiDoubles);
       cubesByGroup.set(kpiInfo.groupRef, kpiEntry);
+      // The WASM cube kernel also accepts a KPI plan with zero chart targets.
+      if (wasm && kpiInfo.plan.canCoScan && !eligibleByPlan[kpiInfo.plan.coScanKey]) {
+        eligibleByPlan[kpiInfo.plan.coScanKey] = [];
+        planKeys.push(kpiInfo.plan.coScanKey);
+      }
     }
   }
 
@@ -4466,7 +4514,7 @@ function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, kpiInfo,
   for (var pki = 0; pki < planKeys.length; ++pki) {
     var pKey = planKeys[pki];
     var list = eligibleByPlan[pKey];
-    var plan = list[0].plan;
+    var plan = list.length ? list[0].plan : kpiEntry.plan;
     var matchKpiEntry = (!kpiBuilt && kpiEntry && kpiEntry.plan.coScanKey === pKey) ? kpiEntry : null;
     var pos = 0;
     var usedFused = false;
@@ -4483,7 +4531,7 @@ function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, kpiInfo,
         allSPtrs[wsi] = sp;
       }
       if (canWasmChunk) {
-        while (pos < list.length) {
+        do {
           var wChunk = list.length - pos;
           if (wChunk > 5) wChunk = 5;
           for (var wc = 0; wc < wChunk; ++wc) {
@@ -4499,7 +4547,7 @@ function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, kpiInfo,
             wColPtrs, wfLen, rowBinsHandle.ptr, rowIdxPtr, baseCount
           );
           pos += wChunk;
-        }
+        } while (pos < list.length);
         usedFused = true;
       }
     }
@@ -10656,12 +10704,10 @@ function createGroupRuntime(dimension, spec, index) {
           && topComparableValue(sortMetric, rawEntries[rawEntries.length - 1]) >= topComparableValue(sortMetric, boundaryEntry);
       }
 
-      if (!shouldExpand) {
-        break;
+      if (shouldExpand) {
+        requested = Math.min(groupSize, Math.max(requested + 32, requested * 2));
       }
-
-      requested = Math.min(groupSize, Math.max(requested + 32, requested * 2));
-    } while (true);
+    } while (shouldExpand);
 
     return {
       entries: (normalized.limit == null
@@ -11348,11 +11394,10 @@ function createDashboardRuntime(crossfilter, options) {
   }
 
   function readSnapshot(options) {
-    var groups = {};
-    var includeGroups = !options || options.groups !== false;
-    var groupQueries = options && options.groups ? options.groups : null;
+    var groupQueries = options && options.groups;
+    if (groupQueries === false) groupQueries = {};
 
-    if (includeGroups && typeof cf._flushGroups === "function") {
+    if (typeof cf._flushGroups === "function") {
       if (!groupQueries) {
         cf._flushGroups(allRawGroups, kpiRuntime.rawGroup, allRawGroups);
       } else {
@@ -11366,12 +11411,8 @@ function createDashboardRuntime(crossfilter, options) {
       }
     }
 
-    if (includeGroups) {
-      groups = readGroups(groupQueries, true);
-    }
-
     return {
-      groups: groups,
+      groups: readGroups(groupQueries, true),
       kpis: kpiRuntime.read(),
       runtime: typeof cf.runtimeInfo === "function" ? cf.runtimeInfo() : crossfilter.runtimeInfo()
     };
@@ -13951,6 +13992,12 @@ var EMPTY_ARRAY = [];
 var utf8FatalDecoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8', { fatal: true }) : null;
 var utf8Decoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
 
+function numericHash(value) {
+  // Aligned timestamps often have identical low bits.
+  _numHashF64[0] = value;
+  return Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 16;
+}
+
 crossfilter.heap = h$1;
 crossfilter.heapselect = h;
 crossfilter.bisect = bisect;
@@ -14079,9 +14126,6 @@ function crossfilter() {
       transientFilterDepth = 0,
       brushDimSlot = null,
       brushActive = false,
-      brushQueryKind = null,
-      brushLo = 0,
-      brushHi = 0,
       brushDimSource = null,
       brushFalcon = null,
       brushBuildFailed = false;
@@ -14096,7 +14140,6 @@ function crossfilter() {
   function invalidateBrushState() {
     brushDimSlot = null;
     brushActive = false;
-    brushQueryKind = null;
     brushDimSource = null;
     clearBrushFalcon();
     brushBuildFailed = false;
@@ -14447,7 +14490,7 @@ function crossfilter() {
     }
     if (activeCountDirty) {
       if (brushActive && brushFalcon && transientFilterDepth === 0) {
-        activeCountCached = brushFalcon.queryCount(brushQueryKind, brushLo, brushHi);
+        activeCountCached = brushFalcon.queryCount(brushDimSlot.brushKind, brushDimSlot.brushLo, brushDimSlot.brushHi);
       } else {
         activeCountCached = filterStore.countActive(null);
       }
@@ -14456,36 +14499,23 @@ function crossfilter() {
     return activeCountCached;
   }
 
-  function filteredIndexesSlice(startOffset, limitCount) {
+  function filteredIndexesSlice(startOffset, limitCount, reverse) {
     var start = startOffset && startOffset > 0 ? startOffset : 0;
     var limit = limitCount == null ? n : limitCount;
-    var end, len, out, i;
-    if (limit <= 0) {
-      return [];
-    }
-    if (!filterStore.hasAnyActive()) {
-      if (start >= n) return [];
-      end = Math.min(n, start + limit);
-      len = end - start;
-      out = new Array(len);
-      for (i = 0; i < len; ++i) out[i] = start + i;
-      return out;
+    if (limit <= 0 || start >= n) return [];
+    if (activeRowsDirty && limit <= 4096 && filterStore.hasAnyActive()) {
+      var page = filterStore.activePage(start, limit, reverse);
+      if (page) return page;
     }
     var active = getActiveRows();
-    if (!active) {
-      if (start >= n) return [];
-      end = Math.min(n, start + limit);
-      len = end - start;
-      out = new Array(len);
-      for (i = 0; i < len; ++i) out[i] = start + i;
-      return out;
+    var count = active ? active.length : n;
+    if (start >= count) return [];
+    var len = Math.min(count - start, limit);
+    var out = new Array(len);
+    for (var i = 0; i < len; ++i) {
+      var pos = reverse ? count - start - 1 - i : start + i;
+      out[i] = active ? active.indices[pos] : pos;
     }
-    if (start >= active.length) return [];
-    end = Math.min(active.length, start + limit);
-    len = end - start;
-    out = new Array(len);
-    var indices = active.indices;
-    for (i = 0; i < len; ++i) out[i] = indices[start + i];
     return out;
   }
 
@@ -14535,6 +14565,7 @@ function crossfilter() {
             var pinfo = pg._coScanInfo();
             if (pinfo && pinfo.usesGlobalActive && !seenPrime.has(pinfo.groupRef)) {
               seenPrime.add(pinfo.groupRef);
+              pinfo.primeOnly = true;
               buildTargets.push(pinfo);
             }
           }
@@ -14552,7 +14583,7 @@ function crossfilter() {
         }
       }
       if (brushFalcon && (falconTargets.length > 0 || falconKpi)) {
-        var fRes = brushFalcon.applyQueryBatch(brushQueryKind, brushLo, brushHi, falconTargets, falconKpi);
+        var fRes = brushFalcon.applyQueryBatch(brushDimSlot.brushKind, brushDimSlot.brushLo, brushDimSlot.brushHi, falconTargets, falconKpi);
         activeCountCached = fRes.totalCount;
         activeCountDirty = false;
         if (fRes.kpiApplied) kpiUsed = true;
@@ -15602,12 +15633,13 @@ function crossfilter() {
           accessor = batch.accessors && batch.accessors[field],
           column = batch.columns[field];
 
+      var valueIndex;
       if (accessor) {
-        for (var valueIndex = segmentStart; valueIndex < segmentEnd; ++valueIndex) {
+        for (valueIndex = segmentStart; valueIndex < segmentEnd; ++valueIndex) {
           values[targetOffset++] = accessor(valueIndex - batch.start);
         }
       } else if (column != null) {
-        for (var valueIndex = segmentStart; valueIndex < segmentEnd; ++valueIndex) {
+        for (valueIndex = segmentStart; valueIndex < segmentEnd; ++valueIndex) {
           values[targetOffset++] = getColumnValue(column, valueIndex - batch.start);
         }
       } else {
@@ -16006,19 +16038,7 @@ function crossfilter() {
       }
 
       var range = max - min;
-      var step = 0;
-      if (range === 0) {
-        step = 1;
-      } else if (range <= 65536 && Math.floor(range) === range) {
-        step = 1;
-      } else if (range <= 65536 * 86400000 && Math.round(range / 86400000) * 86400000 === range) {
-        step = 86400000;
-      } else if (range <= 65536 * 3600000 && Math.round(range / 3600000) * 3600000 === range) {
-        step = 3600000;
-      } else if (range <= 65536 * 60000 && Math.round(range / 60000) * 60000 === range) {
-        step = 60000;
-      }
-
+      var step = numericStep(range, 65536);
       var c, codeCounts;
       if (step > 0) {
         var span = Math.round(range / step);
@@ -16070,10 +16090,10 @@ function crossfilter() {
       for (i = 0; i < length; ++i) {
         v = source[i];
         if (v === 0) v = 0; // normalize -0 to +0 to match Map SameValueZero
-        _numHashF64[0] = v;
-        var h = (Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 0) & mask;
+        var h = numericHash(v) & mask;
         var found = 0;
-        while (true) {
+        var probes = 0;
+        for (;;) {
           var hk = hKeys[h];
           if (hk === v) {
             found = hVals[h];
@@ -16094,8 +16114,7 @@ function crossfilter() {
               for (var r = 0; r < cap; ++r) {
                 var rk = hKeys[r];
                 if (rk === rk) {
-                  _numHashF64[0] = rk;
-                  var rh = (Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 0) & newMask;
+                  var rh = numericHash(rk) & newMask;
                   while (newKeys[rh] === newKeys[rh]) rh = (rh + 1) & newMask;
                   newKeys[rh] = rk;
                   newVals[rh] = hVals[r];
@@ -16106,8 +16125,7 @@ function crossfilter() {
               limit = cap >>> 1;
               hKeys = newKeys;
               hVals = newVals;
-              _numHashF64[0] = v;
-              h = (Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 0) & mask;
+              h = numericHash(v) & mask;
               while (hKeys[h] === hKeys[h]) h = (h + 1) & mask;
             }
             found = next++;
@@ -16123,6 +16141,11 @@ function crossfilter() {
               codeCounts = nextC;
             }
             break;
+          }
+          if (++probes > 32) {
+            codeToValue.length = 1;
+            valueToCode.clear();
+            return null;
           }
           h = (h + 1) & mask;
         }
@@ -17308,10 +17331,8 @@ function crossfilter() {
       if (!rawNumericState || lazyEncodedState || values) {
         return;
       }
-      if (brushDimSlot === dimSlot) {
-        filterStore.ensureSlotMaterialized(dimSlot);
-        invalidateBrushState();
-      }
+      filterStore.ensureSlotMaterialized(dimSlot);
+      if (brushDimSlot === dimSlot) invalidateBrushState();
       var len = existingLength === undefined ? n : existingLength;
       var oldRawState = rawNumericState;
       var hadMask = oldRawState.hasActiveFilterMask;
@@ -17493,10 +17514,8 @@ function crossfilter() {
     }
 
     function materializeLazyEncodedState() {
-      if (brushDimSlot === dimSlot) {
-        filterStore.ensureSlotMaterialized(dimSlot);
-        invalidateBrushState();
-      }
+      filterStore.ensureSlotMaterialized(dimSlot);
+      if (brushDimSlot === dimSlot) invalidateBrushState();
       if (rawNumericState && !values) {
         upgradeRawNumericToLazy(n);
       }
@@ -18165,6 +18184,7 @@ function crossfilter() {
         freeRawNumericHandles(rawNumericState);
         rawNumericState.numCol = null;
         rawNumericState.values = nextRawVals;
+        rawNumericState.sortedLength = 0;
         rawNumericState.hasActiveFilterMask = rawHasMask;
         rawNumericState.lastMaskedCount = -1;
         rawNumericState.version += 1;
@@ -18307,8 +18327,8 @@ function crossfilter() {
     function materializeRawBrushBitset() {
       if (!rawNumericState || values) return;
       var vals = getRawNumericValues();
-      var writeMode = brushQueryKind === 'exact' ? 3 : 4;
-      var matched = filterStore.writePredicateNoDelta(dimSlot, writeMode, vals, brushLo, brushHi, rawNumericState.numCol || rawNumericState);
+      var writeMode = dimSlot.brushKind === 'exact' ? 3 : 4;
+      var matched = filterStore.writePredicateNoDelta(dimSlot, writeMode, vals, dimSlot.brushLo, dimSlot.brushHi, rawNumericState.numCol || rawNumericState);
       if (matched === n) {
         filterStore.deactivate(dimSlot);
         rawNumericState.hasActiveFilterMask = false;
@@ -18321,18 +18341,14 @@ function crossfilter() {
 
     function materializeLazyBrushBitset() {
       if (!lazyEncodedState || values) return;
-      var targetCodes = brushQueryKind === 'exact'
-        ? encodeLazyFilterValues([brushLo])
-        : computeLazyRangeCodes([brushLo, brushHi]);
+      var targetCodes = dimSlot.brushKind === 'exact'
+        ? encodeLazyFilterValues([dimSlot.brushLo])
+        : computeLazyRangeCodes([dimSlot.brushLo, dimSlot.brushHi]);
       if (!targetCodes) {
         filterStore.writePredicateNoDelta(dimSlot, 0, lazyEncodedState.codes, 0, 0, lazyEncodedState);
         lazyEncodedState.hasActiveFilterMask = true;
         lazyEncodedState.lastSelectedCount = 0;
         return;
-      }
-      if (brushQueryKind === 'range') {
-        lazyFilterTargetCodes = targetCodes;
-        lazyFilterTargetCodesVersion = lazyEncodedState.codeToValue.length;
       }
       var selCount = countLazySelectedRows(targetCodes);
       if (selCount === n) {
@@ -18379,9 +18395,10 @@ function crossfilter() {
       lo0 = 0;
       hi0 = 0;
       brushActive = true;
-      brushQueryKind = queryKind;
-      brushLo = lo;
-      brushHi = hi;
+      // Deferred masks can outlive the shared Falcon cache, including across appends.
+      dimSlot.brushKind = queryKind;
+      dimSlot.brushLo = lo;
+      dimSlot.brushHi = hi;
       brushDimSource = isRaw
         ? function() {
             return {
@@ -18476,10 +18493,8 @@ function crossfilter() {
 
     function filterIn(valuesToSelect) {
       ensureDeferredReady();
-      if (brushDimSlot === dimSlot) {
-        filterStore.ensureSlotMaterialized(dimSlot);
-        invalidateBrushState();
-      }
+      filterStore.ensureSlotMaterialized(dimSlot);
+      if (brushDimSlot === dimSlot) invalidateBrushState();
       lazyFilterTargetCodes = null;
       lazyFilterTargetCodesVersion = 0;
       if (rawNumericState && !values) {
@@ -18652,10 +18667,8 @@ function crossfilter() {
     // Filters this dimension using an arbitrary function.
     function filterFunction(f) {
       ensureDeferredReady();
-      if (brushDimSlot === dimSlot) {
-        filterStore.ensureSlotMaterialized(dimSlot);
-        invalidateBrushState();
-      }
+      filterStore.ensureSlotMaterialized(dimSlot);
+      if (brushDimSlot === dimSlot) invalidateBrushState();
       lazyFilterTargetCodes = null;
       lazyFilterTargetCodesVersion = 0;
       if ((rawNumericState || lazyEncodedState) && !values) {
@@ -18786,12 +18799,20 @@ function crossfilter() {
       ensureDeferredReady();
 
       if (rawNumericState && !values) {
-        var rVals = getRawNumericValues(),
+        if (n && rawNumericState.sortedLength === n) {
+          var first = filteredIndexesSlice(0, 1, false);
+          if (!first.length) return { max: null, min: null };
+          var last = filteredIndexesSlice(0, 1, true);
+          var ordered = getRawNumericValues();
+          return { max: ordered[last[0]], min: ordered[first[0]] };
+        }
+        // Extracting active rows can grow WASM memory and detach prior column views.
+        var rActive = getActiveRows(),
+            rVals = getRawNumericValues(),
             rMin,
             rMax,
             ri,
-            rv,
-            rActive = getActiveRows();
+            rv;
         if (!rActive) {
           if (!n) return { max: null, min: null };
           if (rawNumericState.boundsVersion === rawNumericState.version) {
@@ -18821,7 +18842,8 @@ function crossfilter() {
       }
 
       if (lazyEncodedState && !values) {
-        var codeToValue = lazyEncodedState.codeToValue,
+        var active = getActiveRows(),
+            codeToValue = lazyEncodedState.codeToValue,
             codeCounts = lazyEncodedState.codeCounts,
             codes = lazyEncodedState.codes,
             isPureNum = lazyEncodedState.isPureNumeric,
@@ -18830,8 +18852,7 @@ function crossfilter() {
             maxVal = null,
             c,
             i,
-            v,
-            active = getActiveRows();
+            v;
 
         if (!active) {
           if (!n) return { max: null, min: null };
@@ -18948,6 +18969,15 @@ function crossfilter() {
           need = k + toSkip,
           activeIndices = null,
           rowCount;
+
+      if (isRaw && rawNumericState.sortedLength !== -1) {
+        // Appends only need checking from the last verified row, including the batch boundary.
+        var ordered = getRawNumericValues();
+        var checked = rawNumericState.sortedLength || 1;
+        while (checked < n && ordered[checked - 1] <= ordered[checked]) ++checked;
+        rawNumericState.sortedLength = checked < n ? -1 : n;
+        if (checked >= n) return filteredIndexesSlice(toSkip, k, isTop);
+      }
 
       var active = getActiveRows();
       if (!active) {
@@ -21283,7 +21313,7 @@ function crossfilter() {
                 slotArr: slotArr,
                 slotCount: slotCount
               };
-              brushFalcon.applyQuerySingle(brushQueryKind, brushLo, brushHi, singleInfo);
+              brushFalcon.applyQuerySingle(brushDimSlot.brushKind, brushDimSlot.brushLo, brushDimSlot.brushHi, singleInfo);
             } else {
               var mActCnt = !dimSlot.active ? filteredCount() : filterStore.countActive(dimSlot);
               if (mActCnt === 0) {
@@ -21368,7 +21398,7 @@ function crossfilter() {
                   slotArr: slotArr,
                   slotCount: totalSlots
                 };
-                brushFalcon.applyQuerySingle(brushQueryKind, brushLo, brushHi, splitSingleInfo);
+                brushFalcon.applyQuerySingle(brushDimSlot.brushKind, brushDimSlot.brushLo, brushDimSlot.brushHi, splitSingleInfo);
               } else {
                 var sdActCnt = !dimSlot.active ? filteredCount() : filterStore.countActive(dimSlot);
                 if (sdActCnt === 0) {
@@ -22097,7 +22127,7 @@ function crossfilter() {
             slotArr: null,
             slotCount: 1
           };
-          brushFalcon.applyQuerySingle(brushQueryKind, brushLo, brushHi, kpiSingle);
+          brushFalcon.applyQuerySingle(brushDimSlot.brushKind, brushDimSlot.brushLo, brushDimSlot.brushHi, kpiSingle);
         } else {
           var sActCnt = filteredCount();
           if (sActCnt === 0) {
@@ -22570,7 +22600,7 @@ function capacity(w) {
       : 0x100000000;
 }
 
-const version = "3.3.2";
+const version = "3.3.3";
 
 crossfilter.version = version;
 

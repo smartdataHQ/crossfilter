@@ -6,9 +6,17 @@
 [![license](https://img.shields.io/npm/l/crossfilter3.svg)](LICENSE)
 ![types](https://img.shields.io/badge/TypeScript-included-3178c6.svg)
 ![formats](https://img.shields.io/badge/module-ESM%20%7C%20CJS%20%7C%20UMD-4c1.svg)
-![size](https://img.shields.io/badge/min%2Bgzip-~81%20kB-informational.svg)
+![size](https://img.shields.io/badge/min%2Bgzip-~83%20kB-informational.svg)
 
 `crossfilter3` builds on [crossfilter2](https://github.com/crossfilter/crossfilter) and re-engineers the core for modern columnar analytics and interactive dashboards. It delivers **1 ms multi-chart cross-filtering** at 1M rows via an **automatic zero-copy WebAssembly 128-bit SIMD engine**, **sub-millisecond 60fps range brushing**, **zero row-object materialization**, **unlimited dimensions** (removing the 32-dimension cap), and a **streaming Apache Arrow Web Worker** — while keeping 100% compatibility with the classic crossfilter API.
+
+## What's new in 3.3.3
+
+**Filter correctness.** After repeated exact selections, appending rows or filtering another dimension could drop matching rows from the selection. Calling `removeFiltered('excluded')` could then delete those rows from the runtime. Version 3.3.3 preserves each filter independently. If you already pruned a runtime affected by this bug, reload the original data to recover the removed rows.
+
+- **Time series** group faster when numeric timestamps fall on whole-second intervals. Irregular timestamps keep their original precision.
+- **Ordered pages** reuse ascending numeric input for top and bottom queries. Appends check the new rows and the batch boundary. Out-of-order data uses the general sort path.
+- **Repeated filters** reuse the brush cache for KPI-only snapshots and adapt the bin count for large charts. Filtered bounds also stay correct when WebAssembly grows its memory.
 
 ## Why crossfilter3?
 
@@ -17,9 +25,25 @@
 - **Zero-copy columnar ingest & unlimited dimensions** — ingest TypedArrays, Apache Arrow tables/IPC streams (with zero-copy Arrow Dictionary merging across streaming batches), or plain JS arrays without allocating row objects; per-dimension 1-bit bitsets remove crossfilter2's 32-dimension limit.
 - **Declarative dashboard runtime** — configure KPIs (`count`, `sum`, `avg`, `avgNonZero`, `ratio`), grouped charts, time bucketing, split-field breakdowns (including Falcon-accelerated split-chart brushing), top-K group queries, cached unfiltered bounds, and paged columnar rows in a single `query()` call.
 - **Non-blocking Arrow IPC Web Worker** — streams, decodes, joins lookup tables, and emits progressive partial snapshots off the main thread, returning Transferable TypedArray buffers zero-copy.
-- **Drop-in `crossfilter2` compatible** — existing `cf.dimension()`, `group()`, and `reduce()` code works unchanged, with bundled TypeScript definitions (`index.d.ts`) and ESM, CommonJS, and UMD builds (~81 kB min+gzip).
+- **Drop-in `crossfilter2` compatible** — existing `cf.dimension()`, `group()`, and `reduce()` code works unchanged, with bundled TypeScript definitions (`index.d.ts`) and ESM, CommonJS, and UMD builds (~83 kB min+gzip).
 
 ## Performance at a glance
+
+### 3.3.3 release benchmarks
+
+Median of five measured runs on one million synthetic rows, using the CommonJS bundles on Node.js 22.12 (macOS arm64) with `wasm: 'auto'`. Both versions returned the same results for these workloads.
+
+| Workload | 3.3.2 | 3.3.3 |
+| --- | ---: | ---: |
+| Build and first count snapshot, 16,000 distinct timestamps one second apart | 397.9 ms | 35.3 ms |
+| First page of 50 latest rows, timestamps already ascending | 75.4 ms | 1.9 ms |
+| 60 continuous range updates, KPIs only | 110.4 ms | 14.6 ms |
+| 60 continuous range updates, KPIs and top 15 of 5,000 SKUs | 110.7 ms | 52.0 ms |
+| 60 continuous range updates, KPIs and two small charts | 17.7 ms | 18.1 ms |
+
+Range timings include cache construction and use a count, two sums and a ratio. Cache construction can make the second update slower. The gain depends on how often you change the same filter and how many buckets each chart has.
+
+### Earlier multi-chart benchmarks (3.3.0)
 
 Measured on Node.js v22 using the built `crossfilter.cjs` bundle with default `wasm: 'auto'` on a multi-chart dashboard (**6 groups × 4 metrics**: `count`, `sum(revenue)`, `sum(cost)`, `ratio(clicks, impressions)` + KPIs; 5,000 SKUs, 365 days, and continuous floats):
 
@@ -278,9 +302,9 @@ A single `runtime.query(...)` call can combine:
 
 - **`filters`** — updates active global filters before reading results.
 - **`isolatedFilters`** — evaluates the query under a temporary filter state without mutating the dashboard's active filters (useful for comparison cards or drill-down previews).
-- **`snapshot`** — `{ groups: { [groupId]: GroupQuery | false } }` to shape/paginate specific groups, or `false` to skip snapshots entirely.
+- **`snapshot`** — Use `snapshot: { groups: false }` for KPIs only, `snapshot: { groups: { [groupId]: GroupQuery | false } }` to select and paginate charts, or `snapshot: false` to skip the snapshot.
 - **`groups`** — ad-hoc shaped group reads without recomputing KPIs.
-- **`rows`** / **`rowSets`** — single or multiple named paged row slices; pass `columnar: true` for zero-copy `{ columns, fields, length }` output (omitting `columnar` returns an array of row objects).
+- **`rows`** / **`rowSets`** — Request a single page or several named pages. Pass `columnar: true` for `{ columns, fields, length }` output. Small filtered pages can read matching rows directly from the filter bitsets.
 - **`bounds`** — `{ fields: ['revenue', 'time'] }` returns `{ min, max }` across currently filtered rows (cached in `O(1)` when unfiltered, invalidated automatically on append/remove).
 - **`rowCount: true`** — returns the exact filtered row count via WASM 128-bit SIMD `i8x16.popcnt` (with branchless JS SWAR popcount fallback).
 
@@ -423,14 +447,16 @@ Accepts `dimensions`, `groups`, `kpis`, `wasm`, and `wasmThreshold` above, plus:
 
 ### Group query options (`snapshot.groups[id]` / `runtime.groups()`)
 
+These defaults apply when you pass a query object. An unshaped group read returns the full bucket array.
+
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `sort` | `'desc' \| 'asc' \| 'natural'` | `'desc'` | Sort by `sortMetric` or natural key order |
 | `sortMetric` | `string` | group default | Metric ID used for `'asc'`/`'desc'` ordering |
 | `limit` | `number \| null` | `null` | Max entries returned (uses top-K min/max heap when smaller than cardinality) |
 | `offset` | `number` | `0` | Pagination offset |
-| `visibleOnly` | `boolean` | `false` | Exclude buckets with zero contributing rows |
-| `includeTotals` | `boolean` | `false` | Include `total` count of matching buckets before pagination |
+| `visibleOnly` | `boolean` | `true` | Show buckets with a positive count, or a positive first metric if no count is defined |
+| `includeTotals` | `boolean` | `true` | Include `total` count of matching buckets before pagination |
 | `nonEmptyKeys` | `boolean` | `false` | Exclude `null`, `undefined`, and `""` keys |
 | `keys` | `Array` | — | Restrict output to an allowlist of keys |
 | `includeKeys` | `Array` | — | Always include these keys even if outside `limit` (e.g. currently selected items) |
@@ -496,7 +522,7 @@ UI / Charts (renders snapshots & columnar row slices only)
 3. **Copy-on-Write unfiltered cache, incremental streaming & complement subtraction** — Unfiltered group buffers are cached copy-on-write and extended incrementally on unfiltered streaming appends (only new rows `[oldN..newN)` are scanned). Clearing back to 100% is an `O(slots)` restore. When `> 50%` of rows remain active, groups restore the unfiltered cache and subtract only excluded rows (`f64x2.sub`), guarded against floating-point cancellation (`abs(v) > 1e12`) and with exact empty-slot zeroing.
 4. **Interleaved AoS buffers + multi-group co-scan** — All metrics for a group slot live contiguously on one cache line in a single `Float64Array`. Dirty groups sharing a metric plan are reduced together (up to 5 groups + KPI per pass) through specialized WASM-SIMD (`f64x2.add`/`sub`) and V8-friendly JS leaf kernels.
 5. **Lazy filter-only dimensions & zero-copy Arrow ingest** — Declared filter dimensions on columnar data defer dictionary/numeric indexing across init, snapshots, appends, and `dispose()`. Streaming Arrow Dictionary columns merge dictionary tables zero-copy across coalesced batches without decoding strings, and numeric columns use a step-aligned dense LUT + IEEE-754 bit-hashed dictionary encoder.
-6. **End-to-end Falcon prefix-sum brush cache** — Activates automatically on the 2nd consecutive `filterRange`/`filterExact` on the same dimension while other filters stay fixed (0 overhead on single clicks), supporting both standard and dense `splitField` groups. Discrete dimensions (`≤ 2,048` unique values) answer in `O(slots)` with 0 row scans; continuous float dimensions use O(1) arithmetic / clipped-uniform binning (with IQR skew guard + quantile fallback), WASM-SIMD cube construction (`falconCube0..6`), `f64x2` prefix sums/slice subtraction, and CSR boundary bins.
+6. **Falcon brush cache** — Repeated range or exact filters on one dimension can reuse prefix sums while other filters stay fixed. Discrete caches hold up to 2,048 values. Continuous numeric caches use up to 256 bins and check rows at the boundaries to preserve exact results. On large selections, requested charts can use fewer bins to fit the 4 MiB per-chart limit on the prefix-sum buffer. Charts that still exceed the limit use the regular reduction path.
 
 ### Memory footprint
 
@@ -521,8 +547,8 @@ UI / Charts (renders snapshots & columnar row slices only)
 
 ```bash
 npm install
-npm test                # Vitest suite (698 tests incl. WASM-SIMD & differential fuzzing) + ESLint on src/
 npm run build           # Rollup -> crossfilter.js, crossfilter.cjs, crossfilter.min.js
+npm test                # Vitest including package entry points, WASM-SIMD and differential fuzzing, then ESLint
 npm run benchmark       # Built-in 100K classic crossfilter benchmark
 npm run benchmark:arrow # Arrow ingest & columnar benchmark
 ```

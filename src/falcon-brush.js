@@ -3,7 +3,6 @@
 //   - 'discrete' mode (up to 2048 unique values): exact 0-boundary-row O(slots) prefix subtraction
 //   - 'continuous' mode (numeric): up to 256 arithmetic or quantile bins + exact CSR boundary rows
 
-import { numericStep } from './columnar.js';
 import {
   canPlanUseComplement,
   reduceGroupedIndexed,
@@ -11,6 +10,7 @@ import {
   reduceScalarIndexed,
   reduceSplitDenseIndexed
 } from './columnar-reduce.js';
+import { numericStep } from './array.js';
 
 var MAX_DISCRETE_BINS = 2048;
 var CONTINUOUS_BINS = 256;
@@ -478,8 +478,8 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
     mode = 'discrete';
   } else if (rawVals) {
     var discreteLimit = MAX_DISCRETE_BINS;
-    for (var ci = 0; ci < candidateInfos.length; ++ci) {
-      var cinfo = candidateInfos[ci];
+    for (var candidate = 0; candidate < candidateInfos.length; ++candidate) {
+      var cinfo = candidateInfos[candidate];
       if (!cinfo || !cinfo.plan) continue;
       var fits = Math.floor(MAX_CUBE_DOUBLES / (cinfo.slotCount * cinfo.plan.stride)) - 1;
       // Coarser bins only pay for large scans of a requested chart.
@@ -600,9 +600,9 @@ export function createFalconBrushCache(dimSource, baseRows, n, candidateInfos, k
       } else {
         var rawSplits = [];
         for (b = 1; b < continuousBins; ++b) {
-          var sp = sample[Math.floor((b * sampleSize) / continuousBins)];
-          if (rawSplits.length === 0 || sp > rawSplits[rawSplits.length - 1]) {
-            rawSplits.push(sp);
+          var split = sample[Math.floor((b * sampleSize) / continuousBins)];
+          if (rawSplits.length === 0 || split > rawSplits[rawSplits.length - 1]) {
+            rawSplits.push(split);
           }
         }
         var splitCount = rawSplits.length;

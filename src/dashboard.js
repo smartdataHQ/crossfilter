@@ -870,12 +870,10 @@ function createGroupRuntime(dimension, spec, index) {
           && topComparableValue(sortMetric, rawEntries[rawEntries.length - 1]) >= topComparableValue(sortMetric, boundaryEntry);
       }
 
-      if (!shouldExpand) {
-        break;
+      if (shouldExpand) {
+        requested = Math.min(groupSize, Math.max(requested + 32, requested * 2));
       }
-
-      requested = Math.min(groupSize, Math.max(requested + 32, requested * 2));
-    } while (true);
+    } while (shouldExpand);
 
     return {
       entries: (normalized.limit == null

@@ -1,4 +1,4 @@
-import xfilterArray from './array.js';
+import xfilterArray, { numericStep } from './array.js';
 import xfilterFilter from './filter.js';
 import { createFilterBitsetStore } from './filter-bitsets.js';
 import { createFalconBrushCache } from './falcon-brush.js';
@@ -16,7 +16,6 @@ import {
   getColumnValue,
   getColumnarBatch,
   materializeColumnarRow,
-  numericStep,
   rowsFromColumns,
   rowsFromArrowTable
 } from './columnar.js';
@@ -1705,12 +1704,13 @@ function crossfilter() {
           accessor = batch.accessors && batch.accessors[field],
           column = batch.columns[field];
 
+      var valueIndex;
       if (accessor) {
-        for (var valueIndex = segmentStart; valueIndex < segmentEnd; ++valueIndex) {
+        for (valueIndex = segmentStart; valueIndex < segmentEnd; ++valueIndex) {
           values[targetOffset++] = accessor(valueIndex - batch.start);
         }
       } else if (column != null) {
-        for (var valueIndex = segmentStart; valueIndex < segmentEnd; ++valueIndex) {
+        for (valueIndex = segmentStart; valueIndex < segmentEnd; ++valueIndex) {
           values[targetOffset++] = getColumnValue(column, valueIndex - batch.start);
         }
       } else {
@@ -2164,7 +2164,7 @@ function crossfilter() {
         var h = numericHash(v) & mask;
         var found = 0;
         var probes = 0;
-        while (true) {
+        for (;;) {
           var hk = hKeys[h];
           if (hk === v) {
             found = hVals[h];
