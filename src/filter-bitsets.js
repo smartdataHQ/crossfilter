@@ -639,6 +639,33 @@ export function createFilterBitsetStore(getWasmEngine, getExistingWasmEngine) {
     return extractClzN(scratchBitsets, otherCount, wordCount, out);
   }
 
+  // A small page need not allocate or fill a row index for the entire dataset.
+  function activePage(skip, limit, reverse) {
+    ensureMaterialized(null);
+    if (!active.length) return null;
+    var rows = [];
+    for (var w = reverse ? wordCount - 1 : 0; w >= 0 && w < wordCount; w += reverse ? -1 : 1) {
+      var bits = active[0].bitset[w];
+      for (var i = 1; bits && i < active.length; ++i) bits &= active[i].bitset[w];
+      if (!bits) continue;
+      if (skip) {
+        var count = popcount32(bits);
+        if (skip >= count) {
+          skip -= count;
+          continue;
+        }
+      }
+      while (bits) {
+        var bit = 31 - Math.clz32(reverse ? bits : bits & -bits);
+        bits ^= 1 << bit;
+        if (skip) --skip;
+        else rows.push(w * 32 + bit);
+        if (rows.length === limit) return rows;
+      }
+    }
+    return rows;
+  }
+
   // Writes excluded row indices to `out` and returns excluded count (0 if no active filters).
   function extractExcluded(out, ignoreSlot, outHandle) {
     ensureMaterialized(ignoreSlot);
@@ -1081,6 +1108,7 @@ export function createFilterBitsetStore(getWasmEngine, getExistingWasmEngine) {
     activateAllOnes: activateAllOnes,
     activateForOverwrite: activateForOverwrite,
     active: active,
+    activePage: activePage,
     allocSlot: allocSlot,
     clearDirty: clearDirty,
     clearSlotWithDeltas: clearSlotWithDeltas,

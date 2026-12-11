@@ -1564,11 +1564,10 @@ export function createDashboardRuntime(crossfilter, options) {
   }
 
   function readSnapshot(options) {
-    var groups = {};
-    var includeGroups = !options || options.groups !== false;
-    var groupQueries = options && options.groups ? options.groups : null;
+    var groupQueries = options && options.groups;
+    if (groupQueries === false) groupQueries = {};
 
-    if (includeGroups && typeof cf._flushGroups === "function") {
+    if (typeof cf._flushGroups === "function") {
       if (!groupQueries) {
         cf._flushGroups(allRawGroups, kpiRuntime.rawGroup, allRawGroups);
       } else {
@@ -1582,12 +1581,8 @@ export function createDashboardRuntime(crossfilter, options) {
       }
     }
 
-    if (includeGroups) {
-      groups = readGroups(groupQueries, true);
-    }
-
     return {
-      groups: groups,
+      groups: readGroups(groupQueries, true),
       kpis: kpiRuntime.read(),
       runtime: typeof cf.runtimeInfo === "function" ? cf.runtimeInfo() : crossfilter.runtimeInfo()
     };

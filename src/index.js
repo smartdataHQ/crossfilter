@@ -61,6 +61,12 @@ var EMPTY_ARRAY = [];
 var utf8FatalDecoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8', { fatal: true }) : null;
 var utf8Decoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
 
+function numericHash(value) {
+  // Aligned timestamps often have identical low bits.
+  _numHashF64[0] = value;
+  return Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 16;
+}
+
 crossfilter.heap = xfilterHeap;
 crossfilter.heapselect = xfilterHeapselect;
 crossfilter.bisect = bisect;
@@ -564,36 +570,23 @@ function crossfilter() {
     return activeCountCached;
   }
 
-  function filteredIndexesSlice(startOffset, limitCount) {
+  function filteredIndexesSlice(startOffset, limitCount, reverse) {
     var start = startOffset && startOffset > 0 ? startOffset : 0;
     var limit = limitCount == null ? n : limitCount;
-    var end, len, out, i;
-    if (limit <= 0) {
-      return [];
-    }
-    if (!filterStore.hasAnyActive()) {
-      if (start >= n) return [];
-      end = Math.min(n, start + limit);
-      len = end - start;
-      out = new Array(len);
-      for (i = 0; i < len; ++i) out[i] = start + i;
-      return out;
+    if (limit <= 0 || start >= n) return [];
+    if (activeRowsDirty && limit <= 4096 && filterStore.hasAnyActive()) {
+      var page = filterStore.activePage(start, limit, reverse);
+      if (page) return page;
     }
     var active = getActiveRows();
-    if (!active) {
-      if (start >= n) return [];
-      end = Math.min(n, start + limit);
-      len = end - start;
-      out = new Array(len);
-      for (i = 0; i < len; ++i) out[i] = start + i;
-      return out;
+    var count = active ? active.length : n;
+    if (start >= count) return [];
+    var len = Math.min(count - start, limit);
+    var out = new Array(len);
+    for (var i = 0; i < len; ++i) {
+      var pos = reverse ? count - start - 1 - i : start + i;
+      out[i] = active ? active.indices[pos] : pos;
     }
-    if (start >= active.length) return [];
-    end = Math.min(active.length, start + limit);
-    len = end - start;
-    out = new Array(len);
-    var indices = active.indices;
-    for (i = 0; i < len; ++i) out[i] = indices[start + i];
     return out;
   }
 
@@ -2125,6 +2118,8 @@ function crossfilter() {
         step = 3600000;
       } else if (range <= 65536 * 60000 && Math.round(range / 60000) * 60000 === range) {
         step = 60000;
+      } else if (range <= 65536 * 1000 && range % 1000 === 0) {
+        step = 1000;
       }
 
       var c, codeCounts;
@@ -2178,9 +2173,9 @@ function crossfilter() {
       for (i = 0; i < length; ++i) {
         v = source[i];
         if (v === 0) v = 0; // normalize -0 to +0 to match Map SameValueZero
-        _numHashF64[0] = v;
-        var h = (Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 0) & mask;
+        var h = numericHash(v) & mask;
         var found = 0;
+        var probes = 0;
         while (true) {
           var hk = hKeys[h];
           if (hk === v) {
@@ -2202,8 +2197,7 @@ function crossfilter() {
               for (var r = 0; r < cap; ++r) {
                 var rk = hKeys[r];
                 if (rk === rk) {
-                  _numHashF64[0] = rk;
-                  var rh = (Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 0) & newMask;
+                  var rh = numericHash(rk) & newMask;
                   while (newKeys[rh] === newKeys[rh]) rh = (rh + 1) & newMask;
                   newKeys[rh] = rk;
                   newVals[rh] = hVals[r];
@@ -2214,8 +2208,7 @@ function crossfilter() {
               limit = cap >>> 1;
               hKeys = newKeys;
               hVals = newVals;
-              _numHashF64[0] = v;
-              h = (Math.imul(_numHashU32[0] ^ _numHashU32[1], 2654435761) >>> 0) & mask;
+              h = numericHash(v) & mask;
               while (hKeys[h] === hKeys[h]) h = (h + 1) & mask;
             }
             found = next++;
@@ -2231,6 +2224,11 @@ function crossfilter() {
               codeCounts = nextC;
             }
             break;
+          }
+          if (++probes > 32) {
+            codeToValue.length = 1;
+            valueToCode.clear();
+            return null;
           }
           h = (h + 1) & mask;
         }
@@ -4269,6 +4267,7 @@ function crossfilter() {
         freeRawNumericHandles(rawNumericState);
         rawNumericState.numCol = null;
         rawNumericState.values = nextRawVals;
+        rawNumericState.sortedLength = 0;
         rawNumericState.hasActiveFilterMask = rawHasMask;
         rawNumericState.lastMaskedCount = -1;
         rawNumericState.version += 1;
@@ -4883,12 +4882,20 @@ function crossfilter() {
       ensureDeferredReady();
 
       if (rawNumericState && !values) {
-        var rVals = getRawNumericValues(),
+        if (n && rawNumericState.sortedLength === n) {
+          var first = filteredIndexesSlice(0, 1, false);
+          if (!first.length) return { max: null, min: null };
+          var last = filteredIndexesSlice(0, 1, true);
+          var ordered = getRawNumericValues();
+          return { max: ordered[last[0]], min: ordered[first[0]] };
+        }
+        // Extracting active rows can grow WASM memory and detach prior column views.
+        var rActive = getActiveRows(),
+            rVals = getRawNumericValues(),
             rMin,
             rMax,
             ri,
-            rv,
-            rActive = getActiveRows();
+            rv;
         if (!rActive) {
           if (!n) return { max: null, min: null };
           if (rawNumericState.boundsVersion === rawNumericState.version) {
@@ -4918,7 +4925,8 @@ function crossfilter() {
       }
 
       if (lazyEncodedState && !values) {
-        var codeToValue = lazyEncodedState.codeToValue,
+        var active = getActiveRows(),
+            codeToValue = lazyEncodedState.codeToValue,
             codeCounts = lazyEncodedState.codeCounts,
             codes = lazyEncodedState.codes,
             isPureNum = lazyEncodedState.isPureNumeric,
@@ -4927,8 +4935,7 @@ function crossfilter() {
             maxVal = null,
             c,
             i,
-            v,
-            active = getActiveRows();
+            v;
 
         if (!active) {
           if (!n) return { max: null, min: null };
@@ -5045,6 +5052,15 @@ function crossfilter() {
           need = k + toSkip,
           activeIndices = null,
           rowCount;
+
+      if (isRaw && rawNumericState.sortedLength !== -1) {
+        // Appends only need checking from the last verified row, including the batch boundary.
+        var ordered = getRawNumericValues();
+        var checked = rawNumericState.sortedLength || 1;
+        while (checked < n && ordered[checked - 1] <= ordered[checked]) ++checked;
+        rawNumericState.sortedLength = checked < n ? -1 : n;
+        if (checked >= n) return filteredIndexesSlice(toSkip, k, isTop);
+      }
 
       var active = getActiveRows();
       if (!active) {

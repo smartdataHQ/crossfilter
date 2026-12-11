@@ -134,6 +134,76 @@ describe("Phase 1 pure-JS optimizations", () => {
     expect(gBig[bigN - 1].key).toBeCloseTo((bigN - 1) * 0.125 + 0.003, 10);
   });
 
+  it("groups second-aligned timestamps and handles misaligned values and hash collisions", () => {
+    const base = Date.UTC(2025, 0, 1) + 123;
+    for (const step of [1000, 250]) {
+      const ts = Float64Array.from({ length: 8192 }, (_, i) => base + (i % 4096) * step);
+      ts[4101] += 1;
+      const cf = crossfilter.fromColumns({ ts, seconds: Float64Array.from(ts, t => t - (t - base) % 1000) });
+      const seconds = cf.dimension("seconds").group().all();
+      expect(seconds.length).toBe(4096 * step / 1000);
+      expect(seconds.every(d => d.value === 2000 / step)).toBe(true);
+      const dim = cf.dimension("ts");
+      expect(dim.group().all().length).toBe(4097);
+      dim.filterExact(ts[4101]);
+      expect(cf.allFilteredIndexes()).toEqual([4101]);
+    }
+    // These doubles have the same XOR of their two 32-bit words.
+    const colliding = Float64Array.from({ length: 256 }, (_, i) => 1 + (i % 64) * (2 ** -20 + 2 ** -52));
+    const grouped = crossfilter.fromColumns({ colliding }).dimension("colliding").group().all();
+    expect(grouped.length).toBe(64);
+    expect(grouped.every((d, i) => d.key === colliding[i] && d.value === 4)).toBe(true);
+  });
+
+  it("pages ordered numeric columns across ties, filter words, appends and removals", () => {
+    for (const wasm of [false, true]) {
+      const n = 8195;
+      const id = Uint32Array.from({ length: n }, (_, i) => i);
+      const ts = Float64Array.from(id, i => Math.floor(i / 4));
+      const rt = crossfilter.createDashboardRuntime({
+        columns: { id, ts, a: id.map(i => i % 3), b: id.map(i => i % 5) },
+        dimensions: ["ts", "a", "b"], wasm
+      });
+      const page = (direction, offset, sortBy = "ts") => Array.from(rt.rows({
+        sortBy, direction, offset, fields: ["id"], limit: 37, columnar: true
+      }).columns.id);
+      expect(page("top", 4999)).toEqual(Array.from(id.slice().reverse().slice(4999, 5036)));
+      rt.updateFilters({ a: { type: "range", range: [1, 3] }, b: { type: "exact", value: 2 } });
+      const matches = Array.from(id).filter(i => i % 3 && i % 5 === 2);
+      expect(rt.bounds({ fields: ["ts"] }).ts).toEqual({ min: ts[matches[0]], max: ts[matches[matches.length - 1]] });
+      for (const offset of [0, 31, matches.length - 3, matches.length]) {
+        expect(page("bottom", offset)).toEqual(matches.slice(offset, offset + 37));
+        expect(page("top", offset)).toEqual(matches.slice().reverse().slice(offset, offset + 37));
+        expect(page("bottom", offset, null)).toEqual(matches.slice(offset, offset + 37));
+      }
+      rt.reset();
+      rt.appendColumns({ id: Uint32Array.of(n), ts: Float64Array.of(ts[n - 1]) });
+      expect(page("top", 0)[0]).toBe(n);
+      rt.appendColumns({ id: Uint32Array.of(n + 1), ts: Float64Array.of(-1) });
+      expect(page("bottom", 0)[0]).toBe(n + 1);
+      rt.updateFilters({ ts: { type: "exact", value: -1 } });
+      rt.removeFiltered();
+      rt.reset();
+      expect(page("top", 1)[0]).toBe(n - 1);
+      rt.dispose();
+    }
+  });
+
+  it("reads live numeric and dictionary bounds when allocating filtered rows grows WASM memory", () => {
+    const x = Uint32Array.from({ length: 19000 }, (_, i) => i);
+    for (const target of [x, Array.from(x, i => i % 2 ? "B" : "A")]) {
+      const columns = { x, a: x, b: x, c: x, d: x, e: x, f: x, target };
+      const fields = Object.keys(columns);
+      const rt = crossfilter.createDashboardRuntime({ columns, dimensions: fields, wasm: true });
+      rt.bounds({ fields });
+      rt.updateFilters({ x: { type: "range", range: [2, 1337] } });
+      expect(rt.bounds({ fields: ["target"] }).target).toEqual(
+        target === x ? { min: 2, max: 1336 } : { min: "A", max: "B" }
+      );
+      rt.dispose();
+    }
+  });
+
   it("tracks dictVersion across streaming chunks, remove()-to-zero, and reappearing keys", () => {
     const cf = crossfilter.fromColumns({
       cat: ["A", "B", "C", "A", "B"],
@@ -1391,7 +1461,9 @@ describe("Phase 2 zero-copy WASM-SIMD engine (auto default & explicit overrides)
       jsRt.updateFilters(f);
       wasmRt.updateFilters(f);
       const jsKpi = jsRt.query({ snapshot: { groups: {} } }).snapshot.kpis;
-      const wKpi = wasmRt.query({ snapshot: { groups: {} } }).snapshot.kpis;
+      const wSnapshot = wasmRt.query({ snapshot: { groups: false } }).snapshot;
+      expect(wSnapshot.groups).toEqual({});
+      const wKpi = wSnapshot.kpis;
       expect(wKpi.count).toBe(jsKpi.count);
       expect(Math.abs(wKpi.qty - jsKpi.qty)).toBeLessThan(1e-6);
       expect(Math.abs(wKpi.rev - jsKpi.rev)).toBeLessThan(1e-4);
