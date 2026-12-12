@@ -3158,7 +3158,7 @@ function crossfilter() {
 
       var res = filterStore.writePredicateWithDeltas(
         dimSlot, writeMode, codes, argA, argB,
-        added, removed, useScratch, canBail, bailLimit
+        added, removed, useScratch, canBail, bailLimit, lazyEncodedState
       );
 
       if (res.bailed) {
@@ -3512,7 +3512,7 @@ function crossfilter() {
 
       var res = filterStore.writePredicateWithDeltas(
         dimSlot, writeMode, vals, argA, argB,
-        added, removed, useScratch, canBail, bailLimit
+        added, removed, useScratch, canBail, bailLimit, rawNumericState.numCol || rawNumericState
       );
       maskedCount = n - res.matchedCount;
       if (maskedCount === 0) {

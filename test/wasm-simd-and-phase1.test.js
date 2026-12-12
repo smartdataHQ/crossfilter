@@ -1365,6 +1365,43 @@ describe("Phase 2 zero-copy WASM-SIMD engine (auto default & explicit overrides)
     wasmOneMin.dispose();
   });
 
+  it("retains numeric multi-select matches when allocating the filter grows WASM memory", () => {
+    for (const wasm of [false, true, "auto"]) {
+      const fields = Array.from({ length: 8 }, (_, i) => "x" + i);
+      const columns = Object.fromEntries(fields.map((field, j) => [
+        field, Uint32Array.from({ length: 22500 }, (_, i) => (i + j) % 10)
+      ]));
+      const rt = crossfilter.createDashboardRuntime({ columns, dimensions: fields, wasm });
+      rt.bounds({ fields });
+      const filters = { x7: { type: "in", values: [0, 1, 2] } };
+      expect(rt.rowCount({ filters })).toBe(6750);
+      expect(rt.removeFiltered("excluded")).toBe(6750);
+      rt.dispose();
+    }
+  });
+
+  it("feeds live column values to custom reducers when a new filter grows WASM memory", () => {
+    const n = 22500;
+    const fields = Array.from({ length: 8 }, (_, i) => "x" + i);
+    const columns = Object.fromEntries(fields.map((field, j) => [
+      field, Uint32Array.from({ length: n }, (_, i) => (i + j) % 10)
+    ]));
+    for (const filter of ["exact", "range", "in"]) {
+      const cf = crossfilter.fromColumns(columns);
+      cf.configureRuntime({ wasm: true });
+      const dims = fields.map(field => cf.dimension(field));
+      dims.forEach(dim => dim.topIndex(1));
+      const count = cf.groupAll().reduce(v => v + 1, v => v - 1, () => 0);
+      expect(count.value()).toBe(n);
+      if (filter === "exact") dims[7].filterExact(1);
+      else if (filter === "range") dims[7].filterRange([0, 3]);
+      else dims[7].filterIn([0, 1, 2]);
+      expect(count.value()).toBe(filter === "exact" ? 2250 : 6750);
+      expect(cf.allFilteredIndexes().length).toBe(count.value());
+      cf._disposeWasm();
+    }
+  });
+
   it("keeps deferred exact selections through appends, intersections and pruning", () => {
     const y = Uint32Array.from({ length: 20000 }, (_, i) => i % 5);
     for (const wasm of [false, true]) {
