@@ -1,4 +1,4 @@
-// https://github.com/smartdataHQ/crossfilter v3.3.3 Copyright 2026 Mike Bostock
+// https://github.com/smartdataHQ/crossfilter v3.3.4 Copyright 2026 Mike Bostock
 (function (global, factory) {
   typeof exports === 'object' && typeof module !== 'undefined' ? module.exports = factory() :
   typeof define === 'function' && define.amd ? define(factory) :
@@ -1037,6 +1037,10 @@
         bits = slot.bitset;
       }
 
+      // Allocating a bitset can detach the source view before a JS fallback.
+      if (sourceCache && sourceCache._wasmHandle && sourceCache._wasmHandle.alive) {
+        source = sourceCache._wasmHandle.view;
+      }
       if (mode === 1) {
         for (w = 0, base = 0; w < fullWords; ++w, base += 32) {
           bits[w] = packExactWord(source, base, argA);
@@ -1121,10 +1125,13 @@
     }
 
     // Word-level XOR delta writer with optional bailout!
-    function writePredicateWithDeltas(slot, mode, source, argA, argB, added, removed, useScratch, canBail, bailLimit) {
+    function writePredicateWithDeltas(slot, mode, source, argA, argB, added, removed, useScratch, canBail, bailLimit, sourceCache) {
       if (slot.active) ensureSlotMaterialized(slot);
       var hadMask = slot.active;
       var bits = activateForOverwrite(slot);
+      if (sourceCache && sourceCache._wasmHandle && sourceCache._wasmHandle.alive) {
+        source = sourceCache._wasmHandle.view;
+      }
       var n = length;
       var fullWords = n >>> 5;
       var tMask = tailMaskFor(n);
@@ -17091,7 +17098,7 @@ self.onmessage = async function(event) {
 
         var res = filterStore.writePredicateWithDeltas(
           dimSlot, writeMode, codes, argA, argB,
-          added, removed, useScratch, canBail, bailLimit
+          added, removed, useScratch, canBail, bailLimit, lazyEncodedState
         );
 
         if (res.bailed) {
@@ -17445,7 +17452,7 @@ self.onmessage = async function(event) {
 
         var res = filterStore.writePredicateWithDeltas(
           dimSlot, writeMode, vals, argA, argB,
-          added, removed, useScratch, canBail, bailLimit
+          added, removed, useScratch, canBail, bailLimit, rawNumericState.numCol || rawNumericState
         );
         maskedCount = n - res.matchedCount;
         if (maskedCount === 0) {
@@ -22604,7 +22611,7 @@ self.onmessage = async function(event) {
         : 0x100000000;
   }
 
-  const version = "3.3.3";
+  const version = "3.3.4";
 
   crossfilter.version = version;
 

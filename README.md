@@ -10,6 +10,12 @@
 
 `crossfilter3` builds on [crossfilter2](https://github.com/crossfilter/crossfilter) and re-engineers the core for modern columnar analytics and interactive dashboards. It delivers **1 ms multi-chart cross-filtering** at 1M rows via an **automatic zero-copy WebAssembly 128-bit SIMD engine**, **sub-millisecond 60fps range brushing**, **zero row-object materialization**, **unlimited dimensions** (removing the 32-dimension cap), and a **streaming Apache Arrow Web Worker** — while keeping 100% compatibility with the classic crossfilter API.
 
+## What's new in 3.3.4
+
+**Filter correctness when WebAssembly memory grows.** Allocating a filter could invalidate the view of a column and cause matching rows to disappear from the selection. This affected numeric `in` filters and could also affect exact and range filters with custom reducers. Version 3.3.4 refreshes the column view after allocation.
+
+If you used `removeFiltered('excluded')` after an affected selection, reload the original data to recover rows already removed from the runtime.
+
 ## What's new in 3.3.3
 
 **Filter correctness.** After repeated exact selections, appending rows or filtering another dimension could drop matching rows from the selection. Calling `removeFiltered('excluded')` could then delete those rows from the runtime. Version 3.3.3 preserves each filter independently. If you already pruned a runtime affected by this bug, reload the original data to recover the removed rows.
@@ -455,7 +461,7 @@ These defaults apply when you pass a query object. An unshaped group read return
 | `sortMetric` | `string` | group default | Metric ID used for `'asc'`/`'desc'` ordering |
 | `limit` | `number \| null` | `null` | Max entries returned (uses top-K min/max heap when smaller than cardinality) |
 | `offset` | `number` | `0` | Pagination offset |
-| `visibleOnly` | `boolean` | `true` | Show buckets with a positive count, or a positive first metric if no count is defined |
+| `visibleOnly` | `boolean` | `true` | Show buckets with at least one contributing row, using an internal count when needed |
 | `includeTotals` | `boolean` | `true` | Include `total` count of matching buckets before pagination |
 | `nonEmptyKeys` | `boolean` | `false` | Exclude `null`, `undefined`, and `""` keys |
 | `keys` | `Array` | — | Restrict output to an allowlist of keys |

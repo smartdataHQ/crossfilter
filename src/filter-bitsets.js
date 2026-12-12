@@ -940,6 +940,10 @@ export function createFilterBitsetStore(getWasmEngine, getExistingWasmEngine) {
       bits = slot.bitset;
     }
 
+    // Allocating a bitset can detach the source view before a JS fallback.
+    if (sourceCache && sourceCache._wasmHandle && sourceCache._wasmHandle.alive) {
+      source = sourceCache._wasmHandle.view;
+    }
     if (mode === 1) {
       for (w = 0, base = 0; w < fullWords; ++w, base += 32) {
         bits[w] = packExactWord(source, base, argA);
@@ -1024,10 +1028,13 @@ export function createFilterBitsetStore(getWasmEngine, getExistingWasmEngine) {
   }
 
   // Word-level XOR delta writer with optional bailout!
-  function writePredicateWithDeltas(slot, mode, source, argA, argB, added, removed, useScratch, canBail, bailLimit) {
+  function writePredicateWithDeltas(slot, mode, source, argA, argB, added, removed, useScratch, canBail, bailLimit, sourceCache) {
     if (slot.active) ensureSlotMaterialized(slot);
     var hadMask = slot.active;
     var bits = activateForOverwrite(slot);
+    if (sourceCache && sourceCache._wasmHandle && sourceCache._wasmHandle.alive) {
+      source = sourceCache._wasmHandle.view;
+    }
     var n = length;
     var fullWords = n >>> 5;
     var tMask = tailMaskFor(n);
